@@ -236,6 +236,46 @@ check "vision: LOCAL_MMPROJ=0 turns it off without a warning" $?
 stop_server
 rm -f "$ROOT/models/mmproj-"*.gguf
 
+# A model in two parts, and projectors that record which model they belong to.
+meta_gguf() {  # meta_gguf FILE BASENAME [ARCH] — a GGUF holding only metadata
+  python3 - "$@" <<'EOF2'
+import struct, sys
+def s(x):
+    b = x.encode(); return struct.pack("<Q", len(b)) + b
+path, base = sys.argv[1], sys.argv[2]
+arch = sys.argv[3] if len(sys.argv) > 3 else "clip"
+# a name starting "name:" is stored as general.name only, as in Unsloth's Qwen4 files
+key = "general.name" if base.startswith("name:") else "general.basename"
+kv = [("general.architecture", 8, s(arch)), (key, 8, s(base.removeprefix("name:")))]
+if arch != "clip":
+    kv += [(arch + ".block_count", 4, struct.pack("<I", 40)), (arch + ".expert_count", 4, struct.pack("<I", 256)),
+           ("tokenizer.chat_template", 8, s("{% for m in messages %}{{ m.content }}{% endfor %}"))]
+with open(path, "wb") as f:
+    f.write(b"GGUF" + struct.pack("<IQQ", 3, 0, len(kv)))
+    for k, t, v in kv:
+        f.write(s(k) + struct.pack("<I", t) + v)
+EOF2
+}
+meta_gguf "$ROOT/models/Split-A3B-00001-of-00002.gguf" Split-A3B qwen35moe
+sleep 1; : > "$ROOT/models/Split-A3B-00002-of-00002.gguf"   # the newest file, yet not a model
+grep -qx "model:    $ROOT/models/Split-A3B-00001-of-00002.gguf" <<<"$("$HERE/local-claude" status 2>/dev/null)"
+check "model: a model in parts is picked by its first part" $?
+meta_gguf "$ROOT/models/mmproj-F16.gguf" Other-A3B
+meta_gguf "$ROOT/models/mmproj-BF16.gguf" name:Split-A3B
+"$HERE/local-claude" start >/dev/null 2>&1
+[ "$(arg_after --mmproj)" = "$ROOT/models/mmproj-BF16.gguf" ]
+check "vision: of several projectors, the one made for the model is loaded" $?
+[ "$(arg_after --alias)" = "Split-A3B" ]
+check "model: a model in parts is served under its name without the part suffix" $?
+stop_server
+rm -f "$ROOT/models/mmproj-BF16.gguf"
+out="$("$HERE/local-claude" start 2>&1 >/dev/null)"
+! grep -qx -- --mmproj "$ROOT/llama/last-args" \
+  && grep -q "vision off (no mmproj for Split-A3B in $ROOT/models: mmproj-F16.gguf is for Other-A3B)" <<<"$out"
+check "vision: a projector made for another model is not loaded, and the start says so" $? || echo "$out" | sed 's/^/          /'
+stop_server
+rm -f "$ROOT/models/Split-A3B-"*.gguf "$ROOT/models/mmproj-"*.gguf
+
 # ---- tuned split ---------------------------------------------------------------
 # The stand-in build is called "llama" (its folder's name).
 ncmoe_shown() { "$HERE/local-claude" status 2>/dev/null | sed -n 's/^n-cpu-moe: //p'; }

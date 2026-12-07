@@ -252,22 +252,60 @@ pick_model() {
     return 1
   fi
   local m
+  # A model in parts (<name>-00001-of-00002.gguf, ...) is loaded through its
+  # first part, and llama.cpp finds the rest, so the other parts never count.
   for pat in 'Qwen3.6-35B-A3B*.gguf' '*35B-A3B*.gguf' '*A3B*.gguf' '*.gguf'; do
-    m="$(ls -t "$MODELS_DIR"/$pat 2>/dev/null | grep -v '\.part$' | grep -vi 'mmproj' | head -1 || true)"
+    m="$(ls -t "$MODELS_DIR"/$pat 2>/dev/null | grep -v '\.part$' | grep -vi 'mmproj' \
+         | grep -vE -- '-0*([2-9]|[1-9][0-9]+)-of-[0-9]+\.gguf$' | head -1 || true)"
     [[ -n "$m" ]] && { echo "$m"; return; }
   done
   return 1
 }
 
+# model_name FILE — the name the server and Claude Code use for a model: the file
+# name without .gguf, and for a model in parts without the -00001-of-00002 suffix
+model_name() {
+  local n; n="$(basename "$1" .gguf)"
+  [[ "$n" =~ ^(.+)-[0-9]+-of-[0-9]+$ ]] && n="${BASH_REMATCH[1]}"
+  echo "$n"
+}
+
+# gguf_basename FILE — the model name a GGUF records: general.basename, else
+# general.name (Unsloth's Qwen4 files have only the latter), or nothing
+gguf_basename() {
+  [[ -f "${1:-}" ]] || return 0
+  python3 "$HERE/bin/patch-gguf.py" "$1" --show 2>/dev/null \
+    | awk -F' = ' '$1 == "  general.basename" { b = $2 } $1 == "  general.name" { n = $2 }
+                   END { print (b != "" ? b : n) }'
+}
+
 # pick_mmproj — the vision projector to load: LOCAL_MMPROJ (a path, or a name in
-# the models directory), else the one mmproj*.gguf there; with several we cannot
-# tell which model each belongs to. Prints its path, or fails printing why there
-# is none: nothing for LOCAL_MMPROJ=0, which turns vision off on purpose.
+# the models directory), else one of the mmproj*.gguf there. A projector belongs
+# to one model and records which in its metadata, as the model's file does
+# (general.basename or general.name); file names do not tell, since two models'
+# projectors can share one (Unsloth calls them mmproj-F16.gguf). So the one made
+# for the model wins; one made for another model is never loaded; one that does
+# not say is taken only if it is the only candidate left. Prints its path, or
+# fails printing why there is none: nothing for LOCAL_MMPROJ=0, which turns
+# vision off on purpose.
 pick_mmproj() {
   local found=() f
   case "${LOCAL_MMPROJ:-}" in
     0) return 1 ;;
-    "") for f in "$MODELS_DIR"/mmproj*.gguf; do [[ -f "$f" ]] && found+=("$f"); done ;;
+    "") for f in "$MODELS_DIR"/mmproj*.gguf; do [[ -f "$f" ]] && found+=("$f"); done
+        if (( ${#found[@]} )); then
+          local want b mine=() unsaid=() other=""
+          want="$(gguf_basename "$(pick_model 2>/dev/null)")"
+          for f in "${found[@]}"; do
+            b="$(gguf_basename "$f")"
+            if [[ -n "$want" && "$b" == "$want" ]]; then mine+=("$f")
+            elif [[ -z "$want" || -z "$b" ]]; then unsaid+=("$f")
+            else other="${other:+$other, }$(basename "$f") is for $b"; fi
+          done
+          if (( ${#mine[@]} )); then found=("${mine[@]}")
+          elif (( ${#unsaid[@]} )); then found=("${unsaid[@]}")
+          else echo "no mmproj for $want in $MODELS_DIR: $other"; return 1; fi
+        fi ;;
     *) for f in "$LOCAL_MMPROJ" "$MODELS_DIR/$LOCAL_MMPROJ"; do [[ -f "$f" ]] && { echo "$f"; return; }; done
        echo "LOCAL_MMPROJ not found: $LOCAL_MMPROJ"; return 1 ;;
   esac
@@ -495,7 +533,7 @@ start_llama() {
   local slots="${LOCAL_SLOTS:-2}"
   local args=(
     --model "$model"
-    --alias "$(basename "$model" .gguf)"
+    --alias "$(model_name "$model")"
     --host "$LOCAL_HOST" --port "$LOCAL_PORT"
     --ctx-size "$ctx"
     --parallel "$slots"
@@ -863,7 +901,7 @@ else
     sleep 2
   fi
   llama_up || start_llama "$MODEL"
-  LOCAL_MODEL="$(basename "$MODEL" .gguf)"
+  LOCAL_MODEL="$(model_name "$MODEL")"
   BASE_URL="http://$LOCAL_HOST:$LOCAL_PORT"
   # Ask the server what it actually allocated rather than assuming LOCAL_CTX:
   # an already-running server may have been started with a different context,
