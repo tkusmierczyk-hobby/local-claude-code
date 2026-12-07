@@ -53,7 +53,7 @@ if [ -z "$NVCC" ] && [ "$INSTALL_NVCC" = 1 ]; then
   command -v conda >/dev/null 2>&1 \
     || die "--install-nvcc needs conda on PATH. Install a toolkit another way and pass --nvcc"
   info "installing a compiler into $PREFIX/cudaenv (~185 MB, isolated — your base env is untouched)"
-  conda create -y -p "$PREFIX/cudaenv" -c conda-forge cuda-nvcc cuda-cudart-dev cuda-cccl \
+  conda create -y -p "$PREFIX/cudaenv" -c conda-forge cuda-nvcc cuda-cudart-dev cuda-cccl cuda-nvml-dev \
     || die "conda install failed"
   NVCC="$(find_nvcc || true)"
 fi
@@ -179,11 +179,37 @@ else
   done
   [ -e "$STITCH/include/cuda_runtime.h" ] || die "still no cuda_runtime.h — install cuda-cudart-dev"
   [ -d "$STITCH/include/cub" ] || die "no CUB headers — install cuda-cccl"
+  # Newer llama.cpp includes nvml.h in its CUDA backend (it loads the library
+  # itself at run time, so only the header is needed here).
+  [ -e "$STITCH/include/nvml.h" ] || die "no nvml.h — install cuda-nvml-dev (conda install -p $PREFIX/cudaenv -c conda-forge cuda-nvml-dev=<nvcc's version>)"
   ls "$STITCH"/lib64/libcublas.so* >/dev/null 2>&1 \
     || die "no cuBLAS library found. It usually arrives with PyTorch (pip install nvidia-cublas-cu12), or via conda's libcublas-dev"
   TK="$STITCH"
 fi
 info "toolkit   $TK"
+
+# nvcc accepts host compilers only up to some version (12.8: gcc 14), and newer
+# distributions ship newer ones (Ubuntu 26.04: gcc 15). Probe with a one-line
+# kernel; if nvcc refuses the default, use an older g++ for the CUDA code only
+# (CUDAHOSTCXX). Building everything with it broke the link: a conda-forge gcc
+# does not find the system's OpenSSL and libcuda. CUDAHOSTCXX set beforehand wins.
+if [ -z "${CUDAHOSTCXX:-}" ]; then
+  probe="$(mktemp -d)"; echo '__global__ void k() {}' > "$probe/p.cu"
+  if ! "$NVCC" -I"$TK/include" -c "$probe/p.cu" -o "$probe/p.o" >"$probe/log" 2>&1; then
+    for c in g++-14 g++-13 "$PREFIX/gccenv/bin/g++"; do
+      command -v "$c" >/dev/null 2>&1 || continue
+      if "$NVCC" -I"$TK/include" -ccbin "$c" -c "$probe/p.cu" -o "$probe/p.o" >/dev/null 2>&1; then
+        CUDAHOSTCXX="$(command -v "$c")"; export CUDAHOSTCXX; break
+      fi
+    done
+    [ -n "${CUDAHOSTCXX:-}" ] || die "nvcc refuses the system compiler: $(grep -m1 -i error "$probe/log")
+  Get an older g++ for it, either without root:
+    conda create -y -p $PREFIX/gccenv -c conda-forge gcc=14 gxx=14
+  or with it: sudo apt install g++-14. Then re-run; or point CUDAHOSTCXX at one."
+  fi
+  rm -rf "$probe"
+fi
+[ -z "${CUDAHOSTCXX:-}" ] || info "host c++  $CUDAHOSTCXX (CUDA code only)"
 
 # ---- 4. build ----------------------------------------------------------------
 say "4/5  Building (this takes a while; $JOBS jobs)"

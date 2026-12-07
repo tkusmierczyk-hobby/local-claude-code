@@ -61,10 +61,28 @@ whole toolkit:
 ./bin/build-cuda.sh --install-nvcc     # fetches a compiler, then builds
 ```
 
-That installs `cuda-nvcc`, `cuda-cudart-dev` and `cuda-cccl` from conda-forge
-(~185 MB) into an isolated prefix — your base environment is untouched, and
+That installs `cuda-nvcc`, `cuda-cudart-dev`, `cuda-cccl` and `cuda-nvml-dev`
+from conda-forge (~185 MB) into an isolated prefix — your base environment is untouched, and
 removing `~/.local/share/local-claude/cudaenv` undoes it. It needs `conda` on
 your `PATH`; if you have a toolkit elsewhere, pass `--nvcc /path/to/nvcc`.
+
+A compiler fetched by an older version of the script lacks `cuda-nvml-dev`.
+Newer llama.cpp needs its `nvml.h` (b13030 does, b10988 did not); the script
+says so and gives the command that adds it.
+
+nvcc accepts only host compilers up to a certain version (nvcc 12.8: gcc 14), and
+newer distributions ship newer ones (Ubuntu 26.04: gcc 15). The script tries the
+system compiler first; if nvcc refuses it, it looks for `g++-14`, `g++-13` or
+`~/.local/share/local-claude/gccenv` and uses that for the CUDA code only. To get
+one without root:
+
+```bash
+conda create -y -p ~/.local/share/local-claude/gccenv -c conda-forge gcc=14 gxx=14
+```
+
+or with root, `sudo apt install g++-14`. `CUDAHOSTCXX=/path/to/g++` overrides the
+choice. Building *everything* with conda's gcc does not work: it does not find the
+system's OpenSSL and `libcuda`, and the link fails.
 
 (The PyPI `nvidia-cuda-nvcc-cu12` wheel is *not* sufficient — it ships `ptxas`
 and `libnvvm` for runtime JIT, but not the `nvcc` driver binary.)
