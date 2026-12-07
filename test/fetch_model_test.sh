@@ -10,7 +10,8 @@ TMP="$(mktemp -d)"; SERVER_PID=""
 trap '[ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null; rm -rf "$TMP"' EXIT
 PASS=0; FAIL=0
 
-# The stand-in serves the tree API and resolve/main/model.gguf with byte ranges.
+# The stand-in serves the tree API, and resolve/main/model.gguf and
+# resolve/main/sub/split.gguf (a file in a folder of the repo) with byte ranges.
 # Files in its folder steer it: api_fail and dl_fail hold how many requests to
 # answer with HTTP 503 (with an HTML page, as real servers do), chunk how many
 # bytes to send before dropping the connection.
@@ -43,13 +44,14 @@ class H(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/api/models/"):
             if take("api_fail"):
                 return self.send_error(503)
-            body = json.dumps([{"type": "file", "path": "model.gguf", "size": len(data)}]).encode()
+            body = json.dumps([{"type": "file", "path": p, "size": len(data)}
+                               for p in ("model.gguf", "sub/split.gguf")]).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             return self.wfile.write(body)
-        if not self.path.endswith("/resolve/main/model.gguf"):
+        if not self.path.endswith(("/resolve/main/model.gguf", "/resolve/main/sub/split.gguf")):
             return self.send_error(404)
         if take("dl_fail"):
             return self.send_error(503)
@@ -118,6 +120,11 @@ queue api_fail=1000
 fetch model.gguf "$SHA"
 [ "$RC" = 1 ] && grep -q "could not learn the size" "$TMP/fetch.log"
 check "a size it cannot learn stops the download with a message" $?
+
+queue
+fetch sub/split.gguf "$SHA"
+[ "$RC" = 0 ] && cmp -s "$TMP/models/split.gguf" "$TMP/srv/payload" && [ ! -e "$TMP/models/sub" ]
+check "a file in a folder of the repo is saved under its own name" $?
 
 queue
 fetch other.gguf

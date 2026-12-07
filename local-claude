@@ -289,15 +289,19 @@ if [[ "${1:-}" == "models" ]]; then
     base="$(basename "${p%.part}")"
     total="$(grep -oE 'expected size: [0-9]+' "${p%.part}.log" 2>/dev/null | tail -1 | grep -oE '[0-9]+' || echo 0)"
     state="DOWNLOADING"
-    if ! pgrep -f "fetch-model.sh .* $base" >/dev/null 2>&1; then
+    # [ /]: the pull may name the file inside a folder of the repo
+    if ! pgrep -f "fetch-model.sh .*[ /]$base" >/dev/null 2>&1; then
       # pull-after.sh holds the next download until the current one lands.
-      if pgrep -f "pull-after.sh .* $base" >/dev/null 2>&1; then state="QUEUED"; else state="STALLED"; fi
+      if pgrep -f "pull-after.sh .*[ /]$base" >/dev/null 2>&1; then state="QUEUED"; else state="STALLED"; fi
     fi
     LC_ALL=C awk -v p="$p" -v h="$(stat -c%s "$p")" -v t="$total" -v st="$state" 'BEGIN {
       if (t > 0) printf "  %-58s %6.2f GB  %s %d%% of %.1f GB\n", p, h/1e9, st, h*100/t, t/1e9
       else       printf "  %-58s %6.2f GB  %s\n", p, h/1e9, st }'
     # A 20 h transfer will be interrupted sooner or later; resuming costs one command.
-    [[ "$state" == "STALLED" ]] && echo "      resume: setsid nohup local-claude pull <repo> $base [sha256] </dev/null >/dev/null 2>&1 &"
+    # The log's last "fetch <repo>/<file> ->" line names the source, folder included.
+    src="$(grep -oE 'fetch [^ ]+ ->' "${p%.part}.log" 2>/dev/null | tail -1 | cut -d' ' -f2)"
+    [[ "$src" == */*/* ]] && src="${src%%/*}/$(cut -d/ -f2 <<<"$src") ${src#*/*/}" || src="<repo> $base"
+    [[ "$state" == "STALLED" ]] && echo "      resume: setsid nohup local-claude pull $src [sha256] </dev/null >/dev/null 2>&1 &"
   done
   exit 0
 fi

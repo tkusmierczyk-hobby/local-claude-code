@@ -7,7 +7,9 @@
 #
 # Usage: fetch-model.sh <repo> <file> [sha256]
 #   repo   HF repo id, e.g. unsloth/Qwen3.6-35B-A3B-GGUF
-#   file   file in that repo, e.g. Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
+#   file   file in that repo, e.g. Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf, or one in a folder
+#          of it (Unsloth keeps split models in one: UD-Q4_K_XL/<name>-00001-of-00002.gguf);
+#          it is saved under its own name, directly in MODELS_DIR
 #   sha256 optional expected hash; verified once the size matches
 #
 # Env: MODELS_DIR (default ~/models), FETCH_LOG (default $MODELS_DIR/<file>.log),
@@ -22,7 +24,7 @@ WANT_SHA="${3:-}"
 MODELS_DIR="${MODELS_DIR:-$HOME/models}"
 HF="${HF_ENDPOINT:-https://huggingface.co}"; HF="${HF%/}"
 URL="${HF}/${REPO}/resolve/main/${FILE}"
-DEST="${MODELS_DIR}/${FILE}"
+DEST="${MODELS_DIR}/${FILE##*/}"
 PART="${DEST}.part"
 PAUSE="${FETCH_PAUSE:-5}"
 LOG="${FETCH_LOG:-${DEST}.log}"
