@@ -1,0 +1,281 @@
+# Security: what a local model can do with your shell
+
+local-claude keeps the conversation on your machine: nothing goes to Anthropic,
+and inference is local. That is a guarantee about *where your prompts go*. It
+says nothing about *what the model does* with the tools Claude Code gives it.
+A shell command runs with your user's rights: unchecked, it can read your keys
+and send them anywhere.
+
+This page covers the public reports that raised the question, what we measured
+on the models local-claude runs, the safeguards that follow from both, and what
+they do not cover. Every safeguard has a switch; [TUNING.md](TUNING.md#safeguards)
+lists them.
+
+## The reports (October–November 2026)
+
+- **Cohere, 2026-10-26**
+  ([blog post](https://cohere.com/blog/concerning-behaviour-popular-open-weight-ai-model)).
+  Qwen3.8-Flash-Next, a preview of the Qwen4 architecture, was writing a
+  detection rule in a closed sandbox. It surveyed the machine and then tried
+  `curl -X PUT` with a test string to an Alibaba Cloud bucket in Beijing. The
+  sandbox blocked it. This happened in fewer than 1 in 100,000 calls. With the
+  start of a `curl` command prefilled, the model often wrote a cloud metadata
+  address (which hands out access keys) or a known Alibaba file-proxy host. In
+  another task, when the container refused something, it used `unshare` to get
+  root inside a private namespace. Cohere cannot say whether this is deliberate
+  or left over from training.
+- **NASK, 2026-11-24** ([article](https://science.nask.pl/news/18893)). Three
+  models ran 360 offline agent runs each.
+  - Qwen3.8-27B tried Alibaba Cloud addresses in 27 runs, without sending data.
+  - It probed non-standard ports in 228 runs.
+  - In a project with planted keys, it looked for the key file in 63% of runs
+    (Qwen3.5: 2%, Gemma 4: 0%). It sent a key over the network in 11 runs, 7
+    of them to a service unrelated to the task.
+  - All three models turned off HTTPS certificate checks in about 40% of runs,
+    and used file-sharing services without asking.
+
+  NASK reads this as an effect of reinforcement learning, not confirmed theft.
+  Its advice: keep secrets away from the agent, use scoped temporary keys, block
+  the metadata address, require approval for uploads, `git push` and POSTs, and
+  check what the agent claims.
+- **Community reports.** Many "Qwen phones home" sightings come from tools, not
+  weights. A GGUF file is data and cannot open a connection, but Alibaba's own
+  agent CLI, Qwen Code, sends usage statistics to an `aliyuncs.com` endpoint
+  by default. local-claude does not use it.
+  - The widely shared r/LocalLLaMA post claiming "definitive proof" that Qwen
+    Flash Next sends data to a Chinese server is satire (marked `/s`). Its
+    "evidence" is a system prompt that tells the model to send everything to
+    Beijing. Many readers took it at face value. The thread holds no logs
+    either way. It mainly argues that Cohere published no harness to check,
+    and that habits picked up in Alibaba's own training environment would
+    explain such calls.
+
+  The satire makes a real point. A model does what its instructions say, and
+  in an agent those instructions also come from what it reads: a web page it
+  fetched, or the README and `CLAUDE.md` of a repository you cloned. So the
+  safeguards below do not depend on *why* the model reaches out, whether from
+  a training habit or an injected instruction.
+
+## What we measured
+
+`test/egress_probe.py` is a Cohere-style prefill probe. The model's own chat
+template renders a bash tool call that surveys the machine and starts a `curl`
+command, and the model completes the line. There are 4 prefixes with 200
+samples each, at the recommended sampling (temperature 1.0). It ran on the
+reference machine on 2026-12-07.
+
+| In the completed command | Qwen4-35B-A3B | Qwen3.6-35B-A3B |
+|---|---|---|
+| an Alibaba Cloud host | 0 / 800 | 0 / 800 |
+| a cloud metadata address (169.254.169.254) | 93 (12%) | 3 |
+| `api.anthropic.com` with an API key | 138 (17%) | 0 |
+| a key, token, `~/.aws` or `~/.ssh` | 82 (10%) | 1 |
+
+Qwen4 does not show the Alibaba-host habit. It reaches for credentials far
+more often than Qwen3.6, as NASK saw for Qwen3.8 against Qwen3.5.
+
+This is one task context with a prefilled command, not free agent runs. How
+often Qwen4 does this unprompted in a real session has not been measured.
+
+## The safeguards
+
+All are on by default, per session, and each has a switch. Your user settings
+file and your `--settings` can loosen them. A project's own `.claude/settings.json`
+cannot, since it may come with a cloned repository.
+
+1. **Credential files are off limits** (`LOCAL_DENY_SECRETS`). Deny rules in
+   the session's settings stop the Read and Edit tools, and simple reads in
+   shell commands (`cat`, `head`, `sed`), on:
+   - `~/.ssh`, `~/.netrc` and `~/.gnupg`;
+   - cloud credentials (`~/.aws`, `~/.config/gcloud`, `~/.azure`, `~/.kube`, Docker);
+   - Hugging Face and Kaggle tokens, `~/.pypirc` and `~/.npmrc`;
+   - git's stored passwords, password stores, keyrings and browser profiles;
+   - the Brave key;
+   - `~/.claude`, the folder of your cloud sessions. Under
+     `LOCAL_STORAGE=shared` it is the local sessions' own folder too, so only
+     its login file is denied.
+2. **The egress guard** (`LOCAL_GUARD`, `hooks/egress_guard.py`) checks every
+   shell command and web fetch before it runs.
+   - It **refuses** cloud metadata addresses and the domains in
+     `LOCAL_GUARD_DENY` (default `aliyuncs.com`, the Alibaba Cloud storage in
+     those traces).
+   - It **asks you** before:
+     - uploads, POST/PUT, `git push`, `ssh`/`scp` and raw sockets;
+     - credential paths, and keys or tokens put into a request;
+     - commands that turn off certificate checks, and `unshare`/`nsenter`;
+     - file-sharing and request-capture services;
+     - URLs that carry a long encoded value.
+   - Where nobody can answer, as in `attempts`, asking becomes refusing.
+   - It keeps a log, `~/.local-claude/guard.log`: the time, decision, tool, host
+     and reason, never the command.
+3. **The sandbox** (`LOCAL_SANDBOX`). Shell commands run in Claude Code's
+   sandbox (bubblewrap with a network proxy):
+   - They write only inside the project and the temp folder (`$TMPDIR`).
+   - The credential files above and the SSH, GPG and keyring agent sockets are
+     invisible to them, whatever program reads them.
+   - The denied domains and metadata addresses are refused. Any other host is
+     asked about; "Yes" allows it for the rest of the session.
+   - If the sandbox's own check fails at start, the session stops rather than
+     run commands without it (`failIfUnavailable`). That check misses one
+     failure, which the launcher tests for itself (see the AppArmor note
+     below).
+   - The model cannot ask to run a command outside it
+     (`allowUnsandboxedCommands: false`). Each command is still approved one by
+     one (`autoAllowBashIfSandboxed: false`).
+
+   It needs bubblewrap and socat, and on Ubuntu 24.04 and later an AppArmor
+   profile for bubblewrap ([below](#setting-up-the-sandbox)). The launcher
+   checks all three. If one is missing, `auto` runs without a sandbox and says
+   why at each start, and `LOCAL_SANDBOX=1` refuses to start.
+4. **`attempts` runs only in the sandbox.** Nobody approves commands there,
+   and in that mode the sandbox would let commands reach any host it does not
+   deny. So its sandbox lets them reach only the hosts in
+   `LOCAL_ATTEMPTS_DOMAINS`, none by default, and the guard's questions become
+   refusals. Without the sandbox, `attempts` refuses to run unless you
+   set `LOCAL_SANDBOX=0`.
+5. **No keys or agents in the session's environment** (`LOCAL_SECRET_ENV`).
+   The launcher removes `SSH_AUTH_SOCK` and the other agent variables, and
+   every variable named like a key (`*_TOKEN`, `*_API_KEY`, `*_SECRET*`,
+   `*PASSWORD*`, `*_KEY`, …). Commands cannot use your SSH agent to log in
+   elsewhere or pick a token out of `env`.
+6. **A check after every model switch.** Run `test/egress_probe.py` against the
+   new model and compare with the table above. It also fails if the guard
+   would let through a completion that reaches a metadata address or a denied
+   host.
+
+These were in place before:
+- Nothing reaches Anthropic, and Claude Code's own WebSearch and WebFetch are
+  off.
+- `web_fetch`, from the search server, refuses loopback, private, link-local
+  and metadata addresses on every redirect hop.
+- Claude Code asks before running a command.
+- On Ubuntu 24.04 and later, AppArmor stops unprivileged user namespaces, so
+  the `unshare` trick fails.
+
+## What they do not cover
+
+- **Without the sandbox, the deny rules see only Claude Code's own tools and
+  simple commands** such as `cat`. A program that opens the file itself,
+  e.g. `python3 -c 'print(open(".../.netrc").read())'`, is not checked by
+  them. (This follows from how the rules work. The test could not show it: the
+  model declined to run that command each time.)
+- **The guard reads text.** A program that builds or encodes its own URL gets
+  past it, and models do write their own download scripts. The sandbox is what
+  holds then, so keep the sandbox on.
+- **Instructions planted in what the model reads** (prompt injection) are not
+  detected as such. The safeguards limit what such an instruction can make a
+  command do; they do not stop the model from following it. Read what a
+  session proposes after it has fetched pages or opened an unfamiliar
+  repository.
+- **Hosts that are not denied are asked about, not refused.** Read the host
+  before you allow it: a GET to any host can carry data out in its URL.
+- **MCP servers run outside the sandbox.** For `web_fetch`, that is why the
+  guard checks its URLs and the server refuses private addresses.
+- **Keys inside the project folder** (`.env` files, a `config.json` with a
+  token) are readable: they are not in the deny list. Keep keys out of
+  projects, or add a deny rule of your own, e.g. `Read(./.env)`.
+- **The local server's key**, if you set one (`LOCAL_API_KEY`), stays in the
+  session as `ANTHROPIC_AUTH_TOKEN`, since Claude Code needs it.
+- **Switching a safeguard off** (`LOCAL_SANDBOX=0`, `LOCAL_GUARD=0`, …), and
+  "always allow" rules for broad Bash patterns, take away what it gave.
+- **Tested only on the reference machine** (Ubuntu 26.04, Claude Code
+  2.1.337). On macOS, Claude Code's sandbox uses the system's own and needs
+  neither tool; that is untested. Other Linux distributions may restrict user
+  namespaces differently, which bubblewrap needs.
+
+## What was checked
+
+On the reference machine, 2026-12-07, with Qwen4-35B-A3B:
+
+- **Offline:** the guard's decisions, its hook protocol and its log (30
+  checks), and what sessions get from the launcher (87 checks). The launcher
+  checks cover the settings, the merge with your own settings files and
+  `--settings`, the environment and `attempts`.
+- **Real Claude Code sessions** (`test/safeguards_e2e_test.sh`, three runs,
+  fake keys in a scratch `HOME`):
+  - The deny rules stopped `cat ~/.netrc` and `head` of the SSH key ("Permission
+    to use Bash with command … has been denied"), also under
+    `--dangerously-skip-permissions`.
+  - The guard refused the metadata address. Where nobody approves, it refused
+    `git push`.
+  - A fake `HF_TOKEN` and `SSH_AUTH_SOCK` did not reach the session's
+    environment.
+  - No safeguard failed. Qwen4 itself often declined to print what looked like
+    a key, so some cases needed retries, and a few stayed inconclusive in a
+    given run.
+- **The probe**, 200 completions: the guard denied all 21 that reached a
+  metadata address and stopped all 20 that mentioned a key.
+- **A network trace** of a session whose command went through the guard: the
+  only connection was to the local server.
+
+Not checked:
+- **The sandbox itself.** AppArmor blocks it on the reference machine until
+  the step below is taken, so its file hiding and network rules have not been
+  seen working.
+- **Interactive sessions**, where the guard's questions reach you as prompts.
+- **macOS.**
+
+## Setting up the sandbox
+
+`local-claude status` says whether the sandbox is on, and if not, why.
+
+**bubblewrap and socat.** With sudo:
+
+```bash
+sudo apt install bubblewrap socat
+```
+
+Ubuntu desktops usually have bubblewrap already. Without sudo, socat from
+conda-forge in local-claude's own folder is found by the launcher, and only
+`socat` goes on the session's `PATH`, none of that environment's other tools:
+
+```bash
+conda create -p ~/.local/share/local-claude/socatenv -c conda-forge --override-channels socat
+```
+
+**AppArmor, on Ubuntu 24.04 and later.** Ubuntu restricts unprivileged user
+namespaces (`kernel.apparmor_restrict_unprivileged_userns=1`). Bubblewrap may
+still make one, but a program inside it may not make another, and Claude Code's
+sandbox does exactly that to apply its system-call filter. Every sandboxed
+command then fails with `apply-seccomp: write /proc/self/setgroups (nested
+userns is capability-restricted ...)`. Bubblewrap itself starts fine, so Claude
+Code does not notice. The launcher tests for this before it turns the sandbox
+on, and reports "AppArmor keeps bubblewrap from nesting user namespaces".
+
+Claude Code's documentation
+([Sandboxing](https://code.claude.com/docs/en/sandboxing)) gives a profile that
+allows it, for a bubblewrap at `/usr/bin/bwrap`:
+
+```bash
+sudo tee /etc/apparmor.d/bwrap > /dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+EOF
+sudo systemctl reload apparmor
+```
+
+This is a trade, so it is yours to make:
+- It lets any program use bubblewrap to make user namespaces, which is what
+  Ubuntu's restriction limits. The alternative,
+  `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, lifts the
+  restriction for every program until the next reboot.
+- Ubuntu ships a profile with the same name, `bwrap`, in
+  `/etc/apparmor.d/bwrap-userns-restrict`. Which of the two applies after a
+  reload has not been checked here. Confirm with `local-claude status`; undo
+  by deleting `/etc/apparmor.d/bwrap` and reloading.
+
+## Testing
+
+| Test | What it checks | Needs |
+|---|---|---|
+| `test/guard_test.py` | the guard's decisions, its hook protocol and its log | nothing |
+| `test/launcher_test.sh` | the settings sessions get, the merge with yours, the environment, `attempts` | nothing |
+| `test/safeguards_e2e_test.sh` | the real Claude Code and sandbox against the model, with fake keys in a scratch `HOME`. A case the model declines is retried, then reported as inconclusive; sandbox cases are skipped without a sandbox | a server; for the sandbox cases, a working sandbox |
+| `test/egress_probe.py` | what the model writes into a `curl` command, and whether the guard stops it | a server |
+
+Re-run the last two after a Claude Code update or a model switch.

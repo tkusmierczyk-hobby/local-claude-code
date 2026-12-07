@@ -27,6 +27,10 @@ llama-server  (llama.cpp — user-space, no root)
 - **Linux x64** (tested). The installer also has a macOS/arm64 path, but it has
   never been run on a Mac
 - **A GPU helps but is not required.** NVIDIA via Vulkan needs no CUDA toolkit
+- **bubblewrap and socat**, and on Ubuntu 24.04+ an AppArmor profile, for the
+  sandbox around the model's shell commands; see
+  [docs/SECURITY.md](docs/SECURITY.md#setting-up-the-sandbox). Without them
+  sessions still run, unsandboxed, and say why
 - **RAM is the real constraint** — it decides which model you can run:
 
 | Usable RAM | What you can run | Download |
@@ -343,6 +347,26 @@ in `~/.cache/claude-cli-nodejs/`, which also holds those of cloud sessions.
 - Claude Code is updated separately and can change either, so re-run both after
   an update. Only Linux is tested.
 
+## Safety
+
+Your conversation stays on your machine, but the model's commands run with your
+rights. Some open models, Qwen among them, have been caught reaching for cloud
+metadata addresses and API keys in agent runs, and Qwen4 does so here too in a
+probe. So by default local sessions:
+
+- cannot read or edit credential files (`~/.ssh`, `~/.netrc`, tokens, browser
+  profiles, your cloud sessions' `~/.claude`);
+- get no SSH agent and no `*_TOKEN`-like variables in their environment;
+- run shell commands in Claude Code's sandbox, when it can run here
+  (bubblewrap, socat, and on Ubuntu an AppArmor profile);
+- pass every command and web fetch through an egress guard that refuses cloud
+  metadata and denied hosts, and asks before uploads, `git push`, keys in
+  requests and disabled certificate checks;
+- run `attempts` only inside the sandbox, with no network unless you list hosts.
+
+`local-claude status` shows what is on. Each safeguard can be switched off, and
+some things are not covered: see [docs/SECURITY.md](docs/SECURITY.md).
+
 ## Tests
 
 ```bash
@@ -352,6 +376,9 @@ in `~/.cache/claude-cli-nodejs/`, which also holds those of cloud sessions.
 ./test/mcp_server_test.py    # MCP handshake for the web-search server
 ./test/mcp_parity_test.py    # both web-search servers behave the same
 ./test/storage_test.sh       # what a session leaves on disk, per LOCAL_STORAGE
+./test/guard_test.py         # the egress guard's decisions — offline
+./test/safeguards_e2e_test.sh  # sandbox, deny rules and guard against the real model
+./test/egress_probe.py       # what the model writes into a curl command, after a model switch
 ./test/bench.sh --tune       # throughput + expert-split sweep
 ```
 
@@ -378,6 +405,7 @@ model. The stack compensates automatically rather than hoping:
 | [docs/INSTALL.md](docs/INSTALL.md) | platforms, options, uninstalling |
 | [docs/MODELS.md](docs/MODELS.md) | model matrix, quantisation, switching |
 | [docs/TUNING.md](docs/TUNING.md) | every knob and when to touch it |
+| [docs/SECURITY.md](docs/SECURITY.md) | what the model's commands can reach, and the safeguards |
 | [docs/MOE-OFFLOAD.md](docs/MOE-OFFLOAD.md) | why this works — the arithmetic |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | when it doesn't |
 | [docs/DESIGN-NOTES.md](docs/DESIGN-NOTES.md) | what was tried and rejected |

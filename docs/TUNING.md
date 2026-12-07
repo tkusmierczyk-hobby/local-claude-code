@@ -103,7 +103,12 @@ Every default the launcher sets can be changed. Besides the options below, a Cla
 Code variable you set yourself, even to an empty value, is left alone (e.g.
 `CLAUDE_CODE_DISABLE_AUTO_MEMORY=0 LOCAL_STORAGE=none local-claude`), a key you set
 in a `settings.json` the session reads is left to that file, and a `--settings` you
-pass is merged with the launcher's, key by key, yours winning.
+pass is merged with the launcher's, key by key, yours winning. The safeguards
+(`permissions`, `hooks`, `sandbox`) are merged a level deeper: a value you set
+wins over theirs, and lists are joined, so a `settings.json` with hooks or
+permissions of its own does not drop the egress guard or the deny rules. Only
+your user settings file and `--settings` can loosen them, not a project's
+`.claude/settings.json`, which may come with a cloned repository.
 
 Local sessions read these settings files:
 
@@ -154,6 +159,27 @@ or a running server is reused unchanged.
 | `LOCAL_GLOBAL_CLAUDE_MD` | 0 | `1` also loads your global `~/.claude/CLAUDE.md`, which local sessions skip by default (~8k tokens on the reference machine) |
 | `LOCAL_RULES` | built-in | `""` disables the injected operating rules |
 | `LOCAL_BACKEND` | `llamacpp` | `ollama` if you have one running |
+
+### Safeguards
+
+What the model's commands can reach; the reasons are in [SECURITY.md](SECURITY.md).
+All are per session.
+
+| Env | Default | What it does |
+|---|---|---|
+| `LOCAL_SANDBOX` | `auto` | Shell commands run in Claude Code's sandbox: writes only inside the project and `$TMPDIR`, credential files and agent sockets hidden, denied hosts refused, other hosts asked about. `auto`: on when it can run here (bubblewrap, socat, and on Ubuntu an AppArmor profile; see [SECURITY.md](SECURITY.md#setting-up-the-sandbox)), otherwise off with a notice at each start saying why; `1`: a session will not start without it; `0`: off. A sandbox that is on but fails to start stops the session rather than running commands without it |
+| `LOCAL_GUARD` | 1 | `0` turns off the egress guard, the hook that refuses cloud metadata addresses and denied hosts, and asks before uploads, `git push`, `ssh`, keys in requests, disabled certificate checks and namespaces |
+| `LOCAL_GUARD_DENY` | `aliyuncs.com` | Comma-separated domains, with their subdomains, that the guard and the sandbox refuse outright. Setting it replaces the default |
+| `LOCAL_GUARD_LOG` | `~/.local-claude/guard.log` | One line per refused or questioned call: time, decision, tool, host, reason. Never the command. Empty: no log; none under `LOCAL_STORAGE=none` |
+| `LOCAL_DENY_SECRETS` | 1 | `0` lets the model read and edit credential files: `~/.ssh`, `~/.netrc`, cloud and Hugging Face tokens, `~/.gnupg`, browser profiles, `~/.claude` (only its login under `LOCAL_STORAGE=shared`), the Brave key |
+| `LOCAL_SECRET_ENV` | 0 | `1` keeps `SSH_AUTH_SOCK`, other agent variables and variables named like a key (`*_TOKEN`, `*_API_KEY`, `*_SECRET*`, `*PASSWORD*`, `*_KEY`, …) in the session. By default they are removed, so commands cannot use your SSH agent or tokens. `ANTHROPIC_*` and `LOCAL_*` stay |
+| `LOCAL_ATTEMPTS_DOMAINS` | none | Hosts commands may reach in `attempts`, comma-separated, e.g. `pypi.org,files.pythonhosted.org`. Nobody approves commands there, so they run only in the sandbox, with this as the whole allowlist; `LOCAL_SANDBOX=0` runs `attempts` without it, by explicit choice |
+
+To loosen one part of the sandbox rather than turn it off, set it in a
+`settings.json` or a `--settings` of your own: for example
+`{"sandbox": {"allowUnsandboxedCommands": true}}` lets the model ask you to run
+a command outside it, and `{"sandbox": {"filesystem": {"allowWrite": ["/home/you/.cache/uv"]}}}`
+lets commands write to that folder, which must already exist (untested here).
 
 ### Rarely touched
 
