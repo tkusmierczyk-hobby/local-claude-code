@@ -9,6 +9,7 @@
 #   ./install.sh --backend cpu   # force a backend (vulkan|cpu|metal)
 #   ./install.sh --build BUILD   # pin a llama.cpp build instead of the latest
 #   ./install.sh --update        # move to the newest llama.cpp release
+#   ./install.sh --update --no-switch   # install it beside the build in use, to try first
 #   ./install.sh --no-symlink    # skip ~/.local/bin/local-claude
 #
 # Claude Code itself is assumed to be installed already.
@@ -19,7 +20,7 @@ PREFIX="${LOCAL_CLAUDE_PREFIX:-$HOME/.local/share/local-claude}"
 STATE_DIR="${LOCAL_CLAUDE_STATE:-$HOME/.local-claude}"
 MODELS_DIR="${MODELS_DIR:-$HOME/models}"
 BIN_DIR="$HOME/.local/bin"
-BACKEND_OVERRIDE=""; BUILD=""; DO_SYMLINK=1; UPDATE=0
+BACKEND_OVERRIDE=""; BUILD=""; DO_SYMLINK=1; UPDATE=0; SWITCH=1
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -27,6 +28,7 @@ while [ $# -gt 0 ]; do
     --build)   BUILD="$2"; shift 2 ;;
     --no-symlink) DO_SYMLINK=0; shift ;;
     --update)  UPDATE=1; shift ;;
+    --no-switch) SWITCH=0; shift ;;
     -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
@@ -187,7 +189,14 @@ else
   chmod +x "$DEST"/llama-* 2>/dev/null || true
   info "installed to $DEST"
 fi
-if [ "$KEEP" = 0 ]; then
+if [ "$KEEP" = 0 ] && [ "$SWITCH" = 0 ] && [ -z "$CURRENT" ]; then
+  info "no build in use yet, so --no-switch is ignored"; SWITCH=1
+fi
+if [ "$KEEP" = 0 ] && [ "$SWITCH" = 0 ]; then
+  info "current stays $CURRENT (--no-switch). Try the new build with"
+  info "      LLAMA_DIR=$DEST LOCAL_PORT=8081 local-claude ..."
+  info "  and switch to it with ./install.sh --build $BUILD${BACKEND_OVERRIDE:+ --backend $BACKEND_OVERRIDE}"
+elif [ "$KEEP" = 0 ]; then
   ln -sfn "$DEST" "$PREFIX/current"
   info "current -> $DEST"
   if [ -n "$CURRENT" ] && [ "$CURRENT" != "$(basename "$DEST")" ]; then
@@ -196,7 +205,7 @@ if [ "$KEEP" = 0 ]; then
   fi
 fi
 
-VER="$(LD_LIBRARY_PATH="$PREFIX/current" "$PREFIX/current/llama-server" --version 2>&1 | head -1)"
+VER="$(LD_LIBRARY_PATH="$DEST" "$DEST/llama-server" --version 2>&1 | head -1)"
 info "$VER"
 
 # ---- 4. state, model dir, MCP config ----------------------------------------

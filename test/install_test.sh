@@ -71,6 +71,18 @@ install
 check "a plain re-run keeps the build in use" $?
 
 rm -rf "$ROOT/prefix" "$ROOT/state"
+install --backend cpu
+install --backend vulkan --no-switch
+[ "$RC" = 0 ] && [ "$(running)" = "version: 9000 (cpu)" ] && [ -x "$ROOT/prefix/b9000/llama-server" ] \
+  && echo "$OUT" | grep -q "LLAMA_DIR=$ROOT/prefix/b9000"
+check "--no-switch installs a build beside the one in use and leaves current alone" $?
+
+rm -rf "$ROOT/prefix" "$ROOT/state"
+install --backend vulkan --no-switch
+[ "$RC" = 0 ] && [ "$(running)" = "version: 9000 (vulkan)" ]
+check "--no-switch with no build in use yet still sets one up" $?
+
+rm -rf "$ROOT/prefix" "$ROOT/state"
 LOCAL_SEARCH_BACKEND=links install
 [ "$RC" != 0 ] && echo "$OUT" | grep -q "unknown LOCAL_SEARCH_BACKEND=links" && [ ! -e "$ROOT/prefix/current" ]
 check "an unknown LOCAL_SEARCH_BACKEND stops the installer before it installs anything" $?

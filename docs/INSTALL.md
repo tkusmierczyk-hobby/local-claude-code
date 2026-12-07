@@ -27,6 +27,7 @@ The repo itself stays wherever you cloned it; the symlink resolves back to it, s
 ./install.sh --backend cpu      # force a backend: vulkan | cpu | metal
 ./install.sh --build b10988     # pin a llama.cpp build instead of the newest
 ./install.sh --update           # move to the newest llama.cpp release
+./install.sh --update --no-switch   # install it beside the build in use, to try first
 ./install.sh --no-symlink       # don't touch ~/.local/bin
 ```
 
@@ -108,6 +109,10 @@ and the port is free. Run it any time something looks wrong.
 git pull
 ./install.sh --update # picks up a newer llama.cpp; keeps your models
 ```
+
+`--no-switch` installs the new release next to the one in use and leaves
+`current` alone; the installer prints how to try it (`LLAMA_DIR=... LOCAL_PORT=8081`)
+and how to switch later.
 
 Without `--update` (or `--build`/`--backend`), re-running the installer keeps the
 build in use, so a source-built CUDA backend is never swapped for a newer Vulkan
