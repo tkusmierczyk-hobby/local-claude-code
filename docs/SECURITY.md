@@ -242,9 +242,13 @@ userns is capability-restricted ...)`. Bubblewrap itself starts fine, so Claude
 Code does not notice. The launcher tests for this before it turns the sandbox
 on, and reports "AppArmor keeps bubblewrap from nesting user namespaces".
 
-Claude Code's documentation
-([Sandboxing](https://code.claude.com/docs/en/sandboxing)) gives a profile that
-allows it, for a bubblewrap at `/usr/bin/bwrap`:
+The cause is Ubuntu's own profile for bubblewrap, `bwrap` in
+`/etc/apparmor.d/bwrap-userns-restrict`. It lets bubblewrap make a namespace,
+but every program bubblewrap runs is stacked with `unpriv_bwrap`, which denies
+all capabilities. Claude Code's documentation
+([Sandboxing](https://code.claude.com/docs/en/sandboxing)) gives a profile of
+the same name that allows it. Since the two share a name, whichever loads last
+wins, and Ubuntu's would, so it has to be turned off first:
 
 ```bash
 sudo tee /etc/apparmor.d/bwrap > /dev/null <<'EOF'
@@ -256,18 +260,37 @@ profile bwrap /usr/bin/bwrap flags=(unconfined) {
   include if exists <local/bwrap>
 }
 EOF
-sudo systemctl reload apparmor
+sudo ln -s /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
+sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+sudo apparmor_parser -r /etc/apparmor.d/bwrap
 ```
 
+The link in `disable/` keeps Ubuntu's profile off after a reboot; `-R` unloads
+it now. Then `local-claude status` should say `sandbox:  on for shell commands`.
+These steps follow from the profiles' contents and have not been run here.
+
 This is a trade, so it is yours to make:
-- It lets any program use bubblewrap to make user namespaces, which is what
-  Ubuntu's restriction limits. The alternative,
-  `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, lifts the
-  restriction for every program until the next reboot.
-- Ubuntu ships a profile with the same name, `bwrap`, in
-  `/etc/apparmor.d/bwrap-userns-restrict`. Which of the two applies after a
-  reload has not been checked here. Confirm with `local-claude status`; undo
-  by deleting `/etc/apparmor.d/bwrap` and reloading.
+- Any program of yours can then use bubblewrap to make user namespaces with
+  full capabilities inside them, as on Ubuntu before 24.04 and most other
+  distributions. That is more of the kernel within reach of code already
+  running as you, which is what Ubuntu's restriction limits.
+- Lifting the restriction with
+  `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` would most
+  likely not help: Ubuntu's profile attaches to `/usr/bin/bwrap` by path and
+  strips capabilities either way. It would also lift the restriction for every
+  program.
+
+To undo:
+
+```bash
+sudo apparmor_parser -R /etc/apparmor.d/bwrap
+sudo rm /etc/apparmor.d/bwrap /etc/apparmor.d/disable/bwrap-userns-restrict
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+Without the sandbox the other safeguards still hold. `attempts` then refuses
+to run unless `LOCAL_SANDBOX=0`, which also silences the notice each session
+prints.
 
 ## Testing
 
