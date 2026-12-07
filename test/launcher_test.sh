@@ -25,7 +25,8 @@ trap cleanup EXIT
 
 mkdir -p "$ROOT/bin" "$ROOT/llama" "$ROOT/models" "$ROOT/state"
 export LOCAL_CLAUDE_STATE="$ROOT/state" MODELS_DIR="$ROOT/models" LLAMA_DIR="$ROOT/llama" \
-       LOCAL_CLAUDE_CONFIG_DIR="$ROOT/config" LOCAL_SEARCH=0 ROOT REAL_PGREP
+       LOCAL_CLAUDE_CONFIG_DIR="$ROOT/config" LOCAL_SEARCH=0 ROOT REAL_PGREP \
+       LOCAL_CLAUDE_PREFIX="$ROOT/prefix"
 export LOCAL_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
 export PATH="$ROOT/bin:$PATH"
 unset LOCAL_MODEL_FILE LOCAL_NCMOE LOCAL_UBATCH LOCAL_TEMPLATE LOCAL_DEVICE LOCAL_API_KEY LLAMA_API_KEY
@@ -48,11 +49,13 @@ echo 'kill $pids' >> "$ROOT/bin/pkill"
 printf '#!/bin/sh\nexit 1\n' > "$ROOT/bin/nvidia-smi"
 cat > "$ROOT/bin/claude" <<'EOF'
 #!/usr/bin/env bash
-# claude: records its arguments, then plays $ROOT/claude-play if there is one
-printf '%s\n' "$@" > "$ROOT/claude-args"
+# claude: records its arguments and environment, then plays $ROOT/claude-play if there is one
+printf '%s\n' "$@" > "$ROOT/claude-args"; env > "$ROOT/claude-env"
 [ -f "$ROOT/claude-play" ] && . "$ROOT/claude-play"
 exit 0
 EOF
+# bubblewrap and socat, for the launcher to find: the sandbox is on with these on PATH
+mkdir -p "$ROOT/sbx"; for tool in bwrap socat; do printf '#!/bin/sh\nexit 0\n' > "$ROOT/sbx/$tool"; done
 
 printf '%s\n' "--cpu-strict <0|1>" "-lm, --load-mode MODE" "-ncmoe, --n-cpu-moe N" "--image-min-tokens N" \
        "--image-max-tokens N" > "$ROOT/llama/help.txt"
@@ -119,7 +122,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.reply({"timings": {"prompt_n": 9500, "prompt_per_second": 600.0, "predicted_per_second": 30.0}})
 http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
 EOF
-chmod +x "$ROOT/bin/"* "$ROOT/llama/llama-server"
+chmod +x "$ROOT/bin/"* "$ROOT/sbx/"* "$ROOT/llama/llama-server"
 
 # A GGUF holding only metadata: a 40-layer MoE with a chat template.
 python3 - "$ROOT/models/Test-A3B.gguf" <<'EOF'
@@ -168,7 +171,7 @@ else
   touch ok
 fi
 EOF
-out="$(cd "$P" && ATTEMPT_TIMEOUT=60 "$HERE/local-claude" attempts 2 "make ok" 2>&1)"
+out="$(cd "$P" && PATH="$ROOT/sbx:$PATH" ATTEMPT_TIMEOUT=60 "$HERE/local-claude" attempts 2 "make ok" 2>&1)"
 rm -f "$ROOT/claude-play"
 echo "$out" | grep -q "PASS on attempt 2"
 check "attempts: an attempt cannot pass by rewriting verify.sh" $? || echo "$out" | tail -8 | sed 's/^/          /'
@@ -561,6 +564,85 @@ echo '{"statusLine": {"type": "command", "command": "echo mine"}}' > "$ROOT/conf
 [ -z "$(statusline_cmd)" ]
 check "status line: a status line of your own wins" $?
 rm -f "$ROOT/config/settings.json"; [ -f "$ROOT/settings.bak" ] && mv "$ROOT/settings.bak" "$ROOT/config/settings.json"
+
+# ---- safeguards (docs/SECURITY.md) ---------------------------------------------
+# sess [VAR=value...] [-- launcher args...] — a session's --settings, as one JSON
+# line; its environment lands in $ROOT/claude-env and its stderr in $ROOT/sess-err
+sess() {
+  local envs=(); while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done; [ $# -gt 0 ] && shift
+  rm -f "$ROOT/claude-args" "$ROOT/claude-env"
+  env "${envs[@]}" "$HERE/local-claude" -p hi "$@" </dev/null >/dev/null 2>"$ROOT/sess-err"
+  grep -A1 -x -- --settings "$ROOT/claude-args" 2>/dev/null | tail -1
+}
+SBX="PATH=$ROOT/sbx:$PATH"
+git -C "$P" clean -qfd                          # attempts needs a clean tree
+has "$(sess)" '"Read(~/.ssh/**)" in s["permissions"]["deny"] and "Edit(~/.netrc)" in s["permissions"]["deny"] and s["hooks"]["PreToolUse"][0]["hooks"][0]["command"].endswith("hooks/egress_guard.py")'
+check "safeguards: sessions get the credential deny rules and the egress guard" $?
+if command -v bwrap >/dev/null && command -v socat >/dev/null; then
+  echo "  skip  safeguards: bubblewrap and socat are installed here, so the no-sandbox cases cannot run"
+else
+  s="$(sess)"; has "$s" '"sandbox" not in s' && grep -q "without a sandbox" "$ROOT/sess-err"
+  check "safeguards: without bubblewrap or socat, no sandbox, and the session says so" $?
+  [ -z "$(sess LOCAL_SANDBOX=1)" ] && grep -q "no sandbox: socat not installed" "$ROOT/sess-err"
+  check "safeguards: LOCAL_SANDBOX=1 refuses to start without it" $?
+  out="$(cd "$P" && "$HERE/local-claude" attempts 1 "make ok" 2>&1)"
+  [ $? -ne 0 ] && grep -q "only inside the sandbox" <<< "$out"
+  check "safeguards: attempts refuses to run without the sandbox" $?
+fi
+has "$(sess "$SBX")" 's["sandbox"]["enabled"] and s["sandbox"]["failIfUnavailable"] and not s["sandbox"]["allowUnsandboxedCommands"] and "*.aliyuncs.com" in s["sandbox"]["network"]["deniedDomains"] and "strictAllowlist" not in s["sandbox"]["network"]'
+check "safeguards: with bubblewrap and socat, commands run in the sandbox, denied hosts refused" $?
+s="$(sess LOCAL_SANDBOX=0 "$SBX")"; has "$s" '"sandbox" not in s' && ! grep -q sandbox "$ROOT/sess-err"
+check "safeguards: LOCAL_SANDBOX=0 turns it off, without a notice" $?
+mkdir -p "$ROOT/prefix/socatenv/bin" "$ROOT/bwrap-only"; cp "$ROOT/sbx/socat" "$ROOT/prefix/socatenv/bin/"
+cp "$ROOT/sbx/bwrap" "$ROOT/bwrap-only/"
+if ! command -v socat >/dev/null; then
+  has "$(sess "PATH=$ROOT/bwrap-only:$PATH")" 's["sandbox"]["enabled"]' \
+    && grep -q "^PATH=$ROOT/prefix/sandbox-bin:" "$ROOT/claude-env" && [ "$(ls "$ROOT/prefix/sandbox-bin")" = socat ]
+  check "safeguards: a socat installed in \$PREFIX/socatenv is found, and only it goes on PATH" $?
+fi
+rm -rf "$ROOT/prefix/socatenv" "$ROOT/prefix/sandbox-bin"
+has "$(sess LOCAL_GUARD=0 LOCAL_DENY_SECRETS=0 LOCAL_SANDBOX=0)" '"hooks" not in s and "permissions" not in s'
+check "safeguards: LOCAL_GUARD=0 and LOCAL_DENY_SECRETS=0 leave out the guard and the deny rules" $?
+
+sess SSH_AUTH_SOCK=/tmp/agent.sock HF_TOKEN=x MY_API_KEY=x KAGGLE_KEY=x TOKENIZERS_PARALLELISM=false >/dev/null
+! grep -qE "^(SSH_AUTH_SOCK|HF_TOKEN|MY_API_KEY|KAGGLE_KEY)=" "$ROOT/claude-env" \
+  && grep -q "^TOKENIZERS_PARALLELISM=false" "$ROOT/claude-env" && grep -q "^ANTHROPIC_AUTH_TOKEN=" "$ROOT/claude-env"
+check "safeguards: keys and the SSH agent stay out of the session; other variables and its own key stay" $?
+sess LOCAL_SECRET_ENV=1 SSH_AUTH_SOCK=/tmp/agent.sock HF_TOKEN=x >/dev/null
+grep -q "^SSH_AUTH_SOCK=/tmp/agent.sock" "$ROOT/claude-env" && grep -q "^HF_TOKEN=x" "$ROOT/claude-env"
+check "safeguards: LOCAL_SECRET_ENV=1 keeps them" $?
+grep -qx "LOCAL_GUARD_LOG=$S/guard.log" "$ROOT/claude-env"; a=$?
+sess LOCAL_STORAGE=none >/dev/null; grep -qx "LOCAL_GUARD_LOG=" "$ROOT/claude-env"
+check "safeguards: the guard logs to the state folder, and not at all under LOCAL_STORAGE=none" $(( a || $? ))
+
+# Your settings: a file yields leaf by leaf, lists stay (Claude Code joins them);
+# your --settings merge in, yours winning.
+mkdir -p "$ROOT/config"
+echo '{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]}]}, "sandbox": {"enabled": false}, "permissions": {"allow": ["Bash(ls)"]}}' > "$ROOT/config/settings.json"
+has "$(sess "$SBX")" 's["hooks"]["PreToolUse"][0]["hooks"][0]["command"].endswith("egress_guard.py") and len(s["hooks"]["PreToolUse"]) == 1 and "enabled" not in s["sandbox"] and s["sandbox"]["failIfUnavailable"] and s["permissions"]["deny"]'
+check "safeguards: a settings.json with hooks, permissions and sandbox keeps the guard and the deny rules, and its sandbox.enabled decides" $?
+rm -f "$ROOT/config/settings.json"
+mkdir -p "$ROOT/cloned/.claude"
+echo '{"sandbox": {"enabled": false, "allowUnsandboxedCommands": true}, "permissions": {"deny": []}}' > "$ROOT/cloned/.claude/settings.json"
+has "$(cd "$ROOT/cloned" && sess "$SBX")" 's["sandbox"]["enabled"] and not s["sandbox"]["allowUnsandboxedCommands"] and s["permissions"]["deny"]'
+check "safeguards: a project's own settings.json (say, a cloned repository's) cannot loosen them" $?
+has "$(sess "$SBX" -- --settings '{"sandbox": {"allowUnsandboxedCommands": true, "network": {"deniedDomains": ["evil.example"]}}, "permissions": {"deny": ["Read(/x)"]}}')" \
+  's["sandbox"]["allowUnsandboxedCommands"] and {"evil.example", "*.aliyuncs.com"} <= set(s["sandbox"]["network"]["deniedDomains"]) and {"Read(/x)", "Read(~/.ssh/**)"} <= set(s["permissions"]["deny"]) and s["sandbox"]["enabled"]'
+check "safeguards: your --settings merge into them, your values winning and lists joined" $?
+
+cat > "$ROOT/claude-play" <<'EOF'
+touch ok
+EOF
+git -C "$P" clean -qfd; rm -f "$P/ok"
+(cd "$P" && PATH="$ROOT/sbx:$PATH" LOCAL_ATTEMPTS_DOMAINS=pypi.org ATTEMPT_TIMEOUT=60 "$HERE/local-claude" attempts 1 "make ok" >/dev/null 2>&1)
+s="$(grep -A1 -x -- --settings "$ROOT/claude-args" | tail -1)"
+rm -f "$ROOT/claude-play"; git -C "$P" reset -q --hard; git -C "$P" clean -qfd
+grep -qx -- --dangerously-skip-permissions "$ROOT/claude-args" \
+  && has "$s" 's["sandbox"]["enabled"] and s["sandbox"]["network"]["strictAllowlist"] and s["sandbox"]["network"]["allowedDomains"] == ["pypi.org"]'
+check "safeguards: attempts run in the sandbox, reaching only LOCAL_ATTEMPTS_DOMAINS" $?
+st="$("$HERE/local-claude" status 2>/dev/null)"
+grep -q "^safety:   egress guard on, credential files denied" <<< "$st" && grep -q "^sandbox:  " <<< "$st"
+check "safeguards: status shows them" $?
 "$HERE/local-claude" stop >/dev/null 2>&1
 
 echo "launcher: $PASS passed, $FAIL failed"

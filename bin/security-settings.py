@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""The safeguards part of a local session's settings, printed as JSON.
+
+- permissions.deny: no Read or Edit of credential files and folders;
+- hooks.PreToolUse: the egress guard (hooks/egress_guard.py) on shell commands
+  and web fetches;
+- sandbox: Claude Code's sandbox for shell commands, where the same credential
+  paths and the agent sockets are unreadable and known-bad hosts are refused.
+  With --attempts, only the hosts in --domains are reachable, since nobody is
+  there to answer a prompt.
+
+The launcher merges this with its other defaults and the user's own settings.
+Why each part exists: docs/SECURITY.md.
+"""
+import argparse
+import json
+import os
+import shlex
+
+# Credential files and folders under $HOME; a trailing "/" marks a folder.
+SECRETS = [".ssh/", ".netrc", ".aws/", ".config/gcloud/", ".azure/", ".kube/", ".docker/config.json",
+           ".cache/huggingface/token", ".huggingface/token", ".gnupg/", ".git-credentials",
+           ".cache/git/credential/", ".config/gh/", ".pypirc", ".npmrc", ".kaggle/", ".password-store/",
+           ".local/share/keyrings/", ".mozilla/", ".config/google-chrome/", ".config/chromium/",
+           "snap/firefox/", ".claude.json"]
+METADATA_HOSTS = ["169.254.169.254", "100.100.100.200", "metadata.google.internal", "[fd00:ec2::254]"]
+GUARD_MATCHER = "Bash|WebFetch|mcp__.*__web_fetch"
+
+
+def rule_path(path, home):
+    """A path as a permission rule writes it: ~/x under $HOME, //x elsewhere."""
+    rel = os.path.relpath(path, home)
+    return "~/" + rel if not rel.startswith("..") else "/" + path
+
+
+def secret_paths(home, cloud_cfg, session_cfg, state_dir):
+    """(path, is_folder) for every credential location, existing or not."""
+    out = [(os.path.join(home, p.rstrip("/")), p.endswith("/")) for p in SECRETS]
+    if os.path.realpath(cloud_cfg) == os.path.realpath(session_cfg):
+        out.append((os.path.join(cloud_cfg, ".credentials.json"), False))   # LOCAL_STORAGE=shared
+    else:
+        out.append((cloud_cfg, True))                 # cloud sessions' login, transcripts and memory
+    out.append((os.path.join(state_dir, "brave-search.key"), False))
+    return out
+
+
+def agent_dirs(agent_sock, runtime_dir):
+    """Folders holding SSH, GPG and keyring agent sockets. A socket itself cannot
+    be hidden by the sandbox, only the folder it sits in; one directly in a shared
+    folder such as $XDG_RUNTIME_DIR or /tmp is left to the launcher, which keeps
+    SSH_AUTH_SOCK out of the session."""
+    dirs = [os.path.join(runtime_dir, d) for d in ("gcr", "keyring", "gnupg")] if runtime_dir else []
+    if agent_sock:
+        d = os.path.dirname(agent_sock)
+        if d not in ("", "/", "/tmp", runtime_dir, os.path.dirname(runtime_dir or "/")):
+            dirs.append(d)
+    return [d for d in dict.fromkeys(dirs) if os.path.isdir(d)]
+
+
+def denied_hosts(raw):
+    hosts = []
+    for d in (x.strip().lower().lstrip("*.") for x in raw.split(",")):
+        if d:
+            hosts += [d, "*." + d]
+    return hosts + METADATA_HOSTS
+
+
+def build(a):
+    home = os.path.expanduser("~")
+    s = {}
+    paths = secret_paths(home, a.cloud_config, a.session_config, a.state_dir)
+    if a.deny_secrets:
+        rules = []
+        for p, folder in paths:
+            r = rule_path(p, home) + ("/**" if folder else "")
+            rules += [f"Read({r})", f"Edit({r})"]
+        s["permissions"] = {"deny": rules}
+    if a.guard:
+        s["hooks"] = {"PreToolUse": [{"matcher": GUARD_MATCHER, "hooks": [
+            {"type": "command", "command": shlex.quote(a.guard), "timeout": 10}]}]}
+    if a.sandbox:
+        sb = {"enabled": True,
+              "failIfUnavailable": True,          # a broken sandbox stops the session, never runs without it
+              "allowUnsandboxedCommands": False,  # the model cannot ask to leave it
+              "autoAllowBashIfSandboxed": False,  # commands are still approved one by one
+              "network": {"deniedDomains": denied_hosts(a.deny_hosts)}}
+        hidden = [p for p, _ in paths if os.path.exists(p)] if a.deny_secrets else []
+        hidden += agent_dirs(a.agent_sock, a.runtime_dir)
+        if hidden:
+            sb["filesystem"] = {"denyRead": hidden}
+        if a.attempts:
+            sb["network"].update(strictAllowlist=True,
+                                 allowedDomains=[d.strip() for d in a.domains.split(",") if d.strip()])
+        s["sandbox"] = sb
+    return s
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--cloud-config", required=True, help="cloud sessions' Claude Code folder (~/.claude)")
+    p.add_argument("--session-config", required=True, help="this session's Claude Code folder")
+    p.add_argument("--state-dir", required=True, help="local-claude's state folder (~/.local-claude)")
+    p.add_argument("--no-deny-secrets", dest="deny_secrets", action="store_false")
+    p.add_argument("--guard", default="", help="path of the egress guard hook; empty = no guard")
+    p.add_argument("--sandbox", action="store_true")
+    p.add_argument("--attempts", action="store_true", help="strict network allowlist (with --sandbox)")
+    p.add_argument("--domains", default="", help="comma-separated hosts reachable under --attempts")
+    p.add_argument("--deny-hosts", default="aliyuncs.com", help="comma-separated domains refused outright")
+    p.add_argument("--agent-sock", default="", help="the SSH agent socket in use ($SSH_AUTH_SOCK)")
+    p.add_argument("--runtime-dir", default=os.environ.get("XDG_RUNTIME_DIR", ""))
+    print(json.dumps(build(p.parse_args())))
+
+
+if __name__ == "__main__":
+    main()

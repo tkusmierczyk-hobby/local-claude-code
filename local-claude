@@ -59,6 +59,13 @@
 #                                      allow background traffic / feedback reports /
 #                                      mirroring, remote control, cross-session messages
 #   Any Claude Code variable or --settings key you set yourself wins over these defaults.
+#   LOCAL_SANDBOX=auto|1|0             shell commands in Claude Code's sandbox: when it can run
+#                                      here / required / never (docs/SECURITY.md)
+#   LOCAL_GUARD=0                      no egress guard on commands and web fetches
+#   LOCAL_GUARD_DENY=a.com,b.org       domains the guard and sandbox refuse (default aliyuncs.com)
+#   LOCAL_DENY_SECRETS=0               let sessions read credential files (~/.ssh, ~/.netrc, ...)
+#   LOCAL_SECRET_ENV=1                 keep SSH_AUTH_SOCK and *_TOKEN/*_API_KEY-like variables
+#   LOCAL_ATTEMPTS_DOMAINS=pypi.org    hosts `attempts` may reach (default: none)
 #   LOCAL_RULES=""                     disable small-model rule injection
 #   LOCAL_WEBUI=1                      serve llama.cpp's own chat page (off by default)
 #   LOCAL_API_KEY=<key>                require this key on the server; sessions send it
@@ -738,6 +745,42 @@ if [[ "${1:-}" == "start" ]]; then
   exit $?
 fi
 
+# ---- Safeguards: what a session's commands can reach (docs/SECURITY.md) ------
+# The sandbox for shell commands needs bubblewrap and socat on Linux. A socat
+# installed without sudo, in a conda env at $PREFIX/socatenv, is found too.
+socat_path() {
+  command -v socat 2>/dev/null && return
+  [[ -x "$PREFIX/socatenv/bin/socat" ]] && echo "$PREFIX/socatenv/bin/socat"
+}
+# Why the sandbox cannot run here, or nothing. Claude Code's sandbox makes a user
+# namespace inside bubblewrap's; Ubuntu's AppArmor refuses that unless bubblewrap
+# has a profile allowing it, and every command then fails, so that is probed too.
+# macOS has a sandbox of its own (untested).
+sandbox_problem() {
+  [[ "$(uname -s)" == Darwin ]] && return 0
+  local m=()
+  command -v bwrap >/dev/null 2>&1 || m+=(bubblewrap)
+  socat_path >/dev/null || m+=(socat)
+  if [[ ${#m[@]} -gt 0 ]]; then
+    echo "$(IFS=/; echo "${m[*]}" | sed 's|/| and |') not installed"
+  elif command -v unshare >/dev/null 2>&1 \
+       && ! bwrap --dev-bind / / --unshare-user -- unshare -Ur true >/dev/null 2>&1; then
+    echo "AppArmor keeps bubblewrap from nesting user namespaces"
+  fi
+}
+# Environment variables kept out of sessions: agents, and anything named like a
+# key, token or password. ANTHROPIC_* and LOCAL_* are the session's own.
+secret_env_names() {
+  local v
+  for v in $(compgen -e); do
+    case "$v" in ANTHROPIC_*|LOCAL_*) continue ;; esac
+    if [[ "$v" =~ ^(SSH_AUTH_SOCK|SSH_AGENT_PID|GPG_AGENT_INFO|GNOME_KEYRING_CONTROL|KRB5CCNAME)$ ]] \
+       || [[ "${v^^}" =~ (^|_)(TOKEN|SECRET|PASSWORD|PASSWD|PAT|CREDENTIALS?|AUTH|API_?KEY|ACCESS_KEY|PRIVATE_KEY)(_|$)|_KEY$ ]]; then
+      echo "$v"
+    fi
+  done
+}
+
 # ---- `status` ----------------------------------------------------------------
 if [[ "${1:-}" == "status" ]]; then
   echo "backend:  $LOCAL_BACKEND"
@@ -776,6 +819,18 @@ if [[ "${1:-}" == "status" ]]; then
     separate) echo "storage:  separate — history and memory in ${LOCAL_CLAUDE_CONFIG_DIR:-$STATE_DIR/claude}" ;;
     none)     echo "storage:  none — nothing kept" ;;
     *)        echo "storage:  ${LOCAL_STORAGE} — ${CLAUDE_CONFIG_DIR:-$HOME/.claude}, shared with cloud sessions" ;;
+  esac
+  guards=()
+  [[ "${LOCAL_GUARD:-1}" != 0 ]] && guards+=("egress guard on") || guards+=("egress guard OFF")
+  [[ "${LOCAL_DENY_SECRETS:-1}" != 0 ]] && guards+=("credential files denied") || guards+=("credential files READABLE")
+  if [[ "${LOCAL_SECRET_ENV:-0}" == 1 ]]; then guards+=("keys and agents in the environment KEPT")
+  else n="$(secret_env_names | wc -l)"; guards+=("$n key or agent variable(s) kept out"); fi
+  echo "safety:   $(IFS=,; echo "${guards[*]}" | sed 's/,/, /g')"
+  why="$(sandbox_problem)"
+  case "${LOCAL_SANDBOX:-auto}" in
+    0) echo "sandbox:  OFF (LOCAL_SANDBOX=0)" ;;
+    *) if [[ -z "$why" ]]; then echo "sandbox:  on for shell commands${LOCAL_SANDBOX:+ (LOCAL_SANDBOX=$LOCAL_SANDBOX)}"
+       else echo "sandbox:  OFF — $why (see docs/SECURITY.md)"; fi ;;
   esac
   md="${LOCAL_CLAUDE_MD:-$STATE_DIR/CLAUDE.md}"
   echo "claude.md: $([[ -s "$md" ]] && echo "$md ($(wc -l < "$md") lines)" || echo "none (write one at $md)");" \
@@ -822,6 +877,17 @@ if [[ "${1:-}" == "attempts" ]]; then
   git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "attempts mode needs a git repo (for safe revert)"; exit 1; }
   [[ -z "$(git status --porcelain)" ]] || { echo "attempts mode needs a clean working tree (commit or stash first)"; exit 1; }
   HEAD0="$(git rev-parse -q --verify HEAD)" || { echo "attempts mode needs at least one commit to revert to"; exit 1; }
+  # Nobody approves commands here, so they run in the sandbox, reaching only the
+  # hosts in LOCAL_ATTEMPTS_DOMAINS (none by default). LOCAL_SANDBOX=0 runs
+  # without it, by explicit choice only.
+  if [[ "${LOCAL_SANDBOX:-auto}" == 0 ]]; then
+    echo "[attempts] WARNING: no sandbox (LOCAL_SANDBOX=0): commands run unapproved with your full rights"
+  elif why="$(sandbox_problem)"; [[ -n "$why" ]]; then
+    echo "attempts mode runs commands unapproved, so only inside the sandbox, which cannot run here: $why."
+    echo "See docs/SECURITY.md to set it up, or set LOCAL_SANDBOX=0 to run without the sandbox anyway."
+    exit 1
+  fi
+  export LOCAL_ATTEMPT=1
   # The model can change verify.sh as well as the code, so every attempt is
   # judged by the version there now, put back in place before each check.
   VERIFY0="$(mktemp)"; cp -p .claude/verify.sh "$VERIFY0"; trap 'rm -f "$VERIFY0"' EXIT
@@ -996,6 +1062,50 @@ export LOCAL_CLAUDE=1
 # Allow launching from inside another Claude Code session (e.g. for testing)
 unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SSE_PORT 2>/dev/null || true
 
+# ---- Safeguards (docs/SECURITY.md) -------------------------------------------
+# A command the model runs has your rights. So by default, per session:
+#   - credential files cannot be read or edited     (LOCAL_DENY_SECRETS=0 allows it)
+#   - the egress guard checks commands and fetches  (LOCAL_GUARD=0 turns it off)
+#   - commands run in Claude Code's sandbox, if it can work here
+#                                         (LOCAL_SANDBOX=auto; 1 = required, 0 = off)
+#   - keys and agents stay out of the environment   (LOCAL_SECRET_ENV=1 keeps them)
+AGENT_SOCK="${SSH_AUTH_SOCK:-}"
+if [[ "${LOCAL_SECRET_ENV:-0}" != 1 ]]; then
+  for v in $(secret_env_names); do unset "$v"; done
+fi
+SANDBOX=0
+case "${LOCAL_SANDBOX:=auto}" in
+  0) ;;
+  1|auto)
+    why="$(sandbox_problem)"
+    if [[ -z "$why" ]]; then
+      SANDBOX=1
+      socat="$(socat_path || true)"
+      if [[ "$socat" == "$PREFIX/socatenv/bin/socat" ]]; then
+        # socat alone on PATH, not the env's other tools (openssl, clear, ...)
+        mkdir -p "$PREFIX/sandbox-bin" && ln -sfn "$socat" "$PREFIX/sandbox-bin/socat"
+        export PATH="$PREFIX/sandbox-bin:$PATH"
+      fi
+    elif [[ "$LOCAL_SANDBOX" == 1 || "${LOCAL_ATTEMPT:-0}" == 1 ]]; then
+      echo "[local-claude] no sandbox: $why (see docs/SECURITY.md); LOCAL_SANDBOX=0 runs without it" >&2
+      exit 1
+    else
+      echo "[local-claude] shell commands run without a sandbox: $why (see docs/SECURITY.md; LOCAL_SANDBOX=0 hides this)" >&2
+    fi ;;
+  *) echo "[local-claude] LOCAL_SANDBOX must be auto, 1 or 0 (got: $LOCAL_SANDBOX)" >&2; exit 1 ;;
+esac
+# The guard's log: a line per refused or questioned call, with the host and the
+# reason, never the command. LOCAL_GUARD_LOG= keeps none.
+if [[ "$LOCAL_STORAGE" == none ]]; then default_env LOCAL_GUARD_LOG ""
+else default_env LOCAL_GUARD_LOG "$STATE_DIR/guard.log"; fi
+SEC_ARGS=(--cloud-config "$CLOUD_CONFIG_DIR" --session-config "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+          --state-dir "$STATE_DIR" --agent-sock "$AGENT_SOCK" --deny-hosts "${LOCAL_GUARD_DENY:-aliyuncs.com}")
+[[ "${LOCAL_DENY_SECRETS:-1}" == 0 ]] && SEC_ARGS+=(--no-deny-secrets)
+[[ "${LOCAL_GUARD:-1}" == 0 ]] || SEC_ARGS+=(--guard "$HERE/hooks/egress_guard.py")
+[[ "$SANDBOX" == 1 ]] && SEC_ARGS+=(--sandbox)
+[[ "${LOCAL_ATTEMPT:-0}" == 1 ]] && SEC_ARGS+=(--attempts --domains "${LOCAL_ATTEMPTS_DOMAINS:-}")
+SEC_SETTINGS="$(python3 "$HERE/bin/security-settings.py" "${SEC_ARGS[@]}")"
+
 # ---- Small-model guardrails --------------------------------------------------
 # Injected into the system prompt: rules that compensate for a 35B-class model
 # (weak long-horizon planning, overconfident success claims). LOCAL_RULES="" disables.
@@ -1085,7 +1195,11 @@ fi
 # by key: Claude Code would otherwise let one --settings replace the other.
 # LOCAL_REMOTE=1 drops the three that keep the session from leaving the machine.
 # Flag settings outrank every settings.json, so a default is also dropped when
-# the session's user, project or local settings.json sets that key itself.
+# the session's user, project or local settings.json sets that key itself. The
+# safeguards (permissions, hooks, sandbox) yield leaf by leaf instead, and keep
+# their lists, which Claude Code joins across all settings rather than replace.
+# They yield to your user settings file only: a project's own, which may come
+# with a cloned repository, cannot loosen them.
 USER_SETTINGS=() ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -1099,9 +1213,31 @@ set -- "${ARGS[@]}"
 # later start of the server (a newer PID file) has made it old news.
 NOTE_ARGS=("" "")
 [[ "$LOCAL_BACKEND" == llamacpp && "${LOCAL_NOTIFY:-1}" != 0 ]] && NOTE_ARGS=("$CRASH_NOTE" "$PID_FILE")
-SETTINGS="$(LOCAL_REMOTE="${LOCAL_REMOTE:-0}" python3 -c '
+SETTINGS="$(LOCAL_REMOTE="${LOCAL_REMOTE:-0}" SEC="$SEC_SETTINGS" python3 -c '
 import json, os, shlex, sys
+DEEP = ("permissions", "hooks", "sandbox")
+
+
+def yield_to(ours, theirs):
+    for k, v in theirs.items():
+        if k in ours and isinstance(ours[k], dict) and isinstance(v, dict):
+            yield_to(ours[k], v)
+        elif k in ours and not isinstance(ours[k], list):
+            del ours[k]
+
+
+def merge(ours, theirs):
+    for k, v in theirs.items():
+        if isinstance(ours.get(k), dict) and isinstance(v, dict):
+            merge(ours[k], v)
+        elif isinstance(ours.get(k), list) and isinstance(v, list):
+            ours[k] += [x for x in v if x not in ours[k]]
+        else:
+            ours[k] = v
+
+
 s = {"skipWebFetchPreflight": True}        # see the web tools above
+s.update(json.loads(os.environ["SEC"]))    # the safeguards
 if os.environ["LOCAL_REMOTE"] != "1":
     s.update(autoUploadSessions=False,     # no mirroring to claude.ai
              remoteControlAtStartup=False,
@@ -1121,6 +1257,9 @@ for f in (os.path.join(cfg, "settings.json"), ".claude/settings.json", ".claude/
     for k, v in own.items():
         if k == "claudeMdExcludes" and isinstance(v, list):
             s[k] = s.get(k, []) + [p for p in v if p not in s.get(k, [])]
+        elif k in DEEP:                   # only the user file loosens these, not a project
+            if f == os.path.join(cfg, "settings.json") and isinstance(v, dict) and isinstance(s.get(k), dict):
+                yield_to(s[k], v)
         elif k in s:
             del s[k]                      # the file decides
 for src in sys.argv[4:]:
@@ -1131,6 +1270,8 @@ for src in sys.argv[4:]:
     for k, v in u.items():
         if k == "claudeMdExcludes" and isinstance(v, list):
             s[k] = s.get(k, []) + [p for p in v if p not in s.get(k, [])]
+        elif k in DEEP and isinstance(v, dict) and isinstance(s.get(k), dict):
+            merge(s[k], v)
         else:
             s[k] = v
 print(json.dumps(s))' "$EXCLUDE" "${NOTE_ARGS[@]}" "${USER_SETTINGS[@]}")"
