@@ -71,7 +71,7 @@ if [[ -z "$MODEL" && -n "${LOCAL_MODEL_FILE:-}" ]]; then
   [[ -f "$MODEL" ]] || MODEL="$MODELS_DIR/$LOCAL_MODEL_FILE"
 fi
 if [[ -z "$MODEL" ]]; then
-  for pat in 'Qwen3.6-35B-A3B*.gguf' '*35B-A3B*.gguf' '*A3B*.gguf' '*.gguf'; do
+  for pat in 'Qwen4-35B-A3B*.gguf' 'Qwen3.6-35B-A3B*.gguf' '*35B-A3B*.gguf' '*A3B*.gguf' '*.gguf'; do
     MODEL="$(ls -t "$MODELS_DIR"/$pat 2>/dev/null | grep -v '\.part$' | grep -vi mmproj \
              | grep -vE -- '-0*([2-9]|[1-9][0-9]+)-of-[0-9]+\.gguf$' | head -1)"
     [[ -n "$MODEL" ]] && break

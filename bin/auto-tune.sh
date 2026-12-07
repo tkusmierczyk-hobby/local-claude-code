@@ -10,7 +10,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 MODELS_DIR="${MODELS_DIR:-$HOME/models}"
-MODEL="${1:-$MODELS_DIR/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf}"
+MODEL="${1:-$MODELS_DIR/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf}"
 STATE_DIR="${LOCAL_CLAUDE_STATE:-$HOME/.local-claude}"   # where the launcher keeps it too
 REPORT="$STATE_DIR/bench-results.txt"
 mkdir -p "$STATE_DIR"

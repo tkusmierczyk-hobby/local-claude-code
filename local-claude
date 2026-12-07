@@ -254,7 +254,7 @@ pick_model() {
   local m
   # A model in parts (<name>-00001-of-00002.gguf, ...) is loaded through its
   # first part, and llama.cpp finds the rest, so the other parts never count.
-  for pat in 'Qwen3.6-35B-A3B*.gguf' '*35B-A3B*.gguf' '*A3B*.gguf' '*.gguf'; do
+  for pat in 'Qwen4-35B-A3B*.gguf' 'Qwen3.6-35B-A3B*.gguf' '*35B-A3B*.gguf' '*A3B*.gguf' '*.gguf'; do
     m="$(ls -t "$MODELS_DIR"/$pat 2>/dev/null | grep -v '\.part$' | grep -vi 'mmproj' \
          | grep -vE -- '-0*([2-9]|[1-9][0-9]+)-of-[0-9]+\.gguf$' | head -1 || true)"
     [[ -n "$m" ]] && { echo "$m"; return; }
@@ -583,7 +583,7 @@ start_llama() {
   # LOCAL_THINKING=0 turns it off via the model's own template switch.
   [[ "${LOCAL_THINKING:-1}" == "0" ]] && args+=(--chat-template-kwargs '{"enable_thinking":false}')
   [[ -n "$dev" ]] && args+=(--device "$dev")
-  # Vision. Qwen3.6-35B-A3B is multimodal, but the vision tower ships as a
+  # Vision. Qwen4 and Qwen3.6 are multimodal, but the vision tower ships as a
   # separate "mmproj" file, so images only work once one is present. Without it
   # the server rejects every request that holds an image, which Claude Code shows
   # as a bare API error, so say so here.
@@ -891,7 +891,9 @@ if [[ "$LOCAL_BACKEND" == "ollama" ]]; then
 else
   MODEL="$(pick_model)" || {
     echo "[local-claude] no model in $MODELS_DIR. Fetch one with:" >&2
-    echo "  ./local-claude pull unsloth/Qwen3.6-35B-A3B-GGUF Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf" >&2
+    echo "  ./local-claude pull unsloth/Qwen4-35B-A3B-GGUF UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf" >&2
+    echo "  ./local-claude pull unsloth/Qwen4-35B-A3B-GGUF UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf" >&2
+    echo "(one after the other; docs/MODELS.md lists smaller choices)" >&2
     exit 1
   }
   # Restart if a different model than the running one was requested.

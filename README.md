@@ -31,7 +31,8 @@ llama-server  (llama.cpp — user-space, no root)
 
 | Usable RAM | What you can run | Download |
 |---|---|---|
-| 30 GB+ | Qwen3.6-35B-A3B, Q4_K_XL | 22.4 GB |
+| 31 GB+ | Qwen4-35B-A3B, UD-Q4_K_XL | 24.7 GB, plus an 11.5 GB part read from disk |
+| 30 GB | Qwen3.6-35B-A3B, Q4_K_XL | 22.4 GB |
 | 24 GB | same model, Q3_K_XL | 16.9 GB |
 | 21 GB | Gemma-4-26B-A4B | 14.3 GB |
 | less | small models only — fine for testing the plumbing | 1.3 GB |
@@ -44,10 +45,13 @@ llama-server  (llama.cpp — user-space, no root)
 git clone <this-repo> local-claude && cd local-claude
 ./install.sh                      # detects hardware, installs llama.cpp, verifies
 
-# fetch a model (slow and resumable — run it detached)
-setsid nohup local-claude pull unsloth/Qwen3.6-35B-A3B-GGUF \
-  Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf \
-  707a55a8a4397ecde44de0c499d3e68c1ad1d240d1da65826b4949d1043f4450 \
+# fetch a model, both parts one after the other (slow and resumable — run it detached)
+setsid nohup sh -c 'local-claude pull unsloth/Qwen4-35B-A3B-GGUF \
+    UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf \
+    c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8 &&
+  local-claude pull unsloth/Qwen4-35B-A3B-GGUF \
+    UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf \
+    419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4' \
   </dev/null >/dev/null 2>&1 &
 local-claude models               # watch progress
 
@@ -116,6 +120,13 @@ Re-tuned since, with one thread pinned per performance core and
 65k-token prompt at ~1000 tok/s, and does the agentic task in about 30 s — see
 [docs/TUNING.md](docs/TUNING.md).
 
+**Qwen4-35B-A3B**, the default since December 2026, is a little slower here. On
+llama.cpp b13030 (CUDA) at `--n-cpu-moe 39 --ubatch-size 2048` it reads a
+9.5k-token prompt at ~870 tok/s and decodes at ~32 tok/s, against ~910 and ~39
+for Qwen3.6 on the same build (3 runs each). Its always-on-GPU parts need more
+VRAM, so fewer expert layers fit on the card. Details in
+[docs/MODELS.md](docs/MODELS.md#qwen4-35b-a3b).
+
 **Two flags did most of the work, and the famous one was not the bigger.**
 `--n-cpu-moe` is the strategy — without it, none of this runs at a usable speed.
 But `--ubatch-size` was worth **2.8× prefill** (232 → 648 tok/s) at no cost to
@@ -130,8 +141,8 @@ The recommended model is multimodal. Fetch the 0.9 GB projector and the launcher
 picks it up automatically — screenshots and image files then work in Claude Code:
 
 ```bash
-local-claude pull unsloth/Qwen3.6-35B-A3B-GGUF mmproj-F16.gguf \
-  8971ee4f331ff0a4c609374f32984b3d4e6dc086c0aa35f1d637fad1829e887f
+local-claude pull unsloth/Qwen4-35B-A3B-GGUF mmproj-BF16.gguf \
+  db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e
 ```
 
 Details and the VRAM trade-off: [docs/MODELS.md](docs/MODELS.md#vision).

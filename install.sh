@@ -280,12 +280,30 @@ fi
 say "Done. Next: choose a model."
 case "$REC_TIER" in
   full)
+    # Qwen4's first part is 23.6 GiB and its experts are read from RAM; the
+    # n-gram table (second part) stays on disk. Below that, Qwen3.6 fits better.
+    if [ "${REC_USABLE_RAM_MB:-0}" -ge 24000 ]; then
     cat <<'NEXT'
-  This machine can run the full-size recommendation (22.4 GB download):
+  This machine can run the full-size recommendation, Qwen4-35B-A3B: a 24.7 GB
+  file read into RAM, and an 11.5 GB one read from disk as needed. Both parts,
+  one after the other:
+
+    local-claude pull unsloth/Qwen4-35B-A3B-GGUF \
+      UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf \
+      c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8
+    local-claude pull unsloth/Qwen4-35B-A3B-GGUF \
+      UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf \
+      419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4
+NEXT
+    else
+    cat <<'NEXT'
+  This machine can run Qwen3.6-35B-A3B at full size (22.4 GB download); Qwen4's
+  24.7 GB would leave too little RAM:
 
     local-claude pull unsloth/Qwen3.6-35B-A3B-GGUF Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf \
       707a55a8a4397ecde44de0c499d3e68c1ad1d240d1da65826b4949d1043f4450
 NEXT
+    fi
     ;;
   reduced)
     cat <<'NEXT'
