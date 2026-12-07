@@ -62,7 +62,7 @@
 #   LOCAL_SANDBOX=auto|1|0             shell commands in Claude Code's sandbox: when it can run
 #                                      here / required / never (docs/SECURITY.md)
 #   LOCAL_GUARD=0                      no egress guard on commands and web fetches
-#   LOCAL_GUARD_DENY=a.com,b.org       domains the guard and sandbox refuse (default aliyuncs.com)
+#   LOCAL_GUARD_DENY=default,a.com     domains the guard and sandbox refuse ("default": Chinese services, .cn)
 #   LOCAL_DENY_SECRETS=0               let sessions read credential files (~/.ssh, ~/.netrc, ...)
 #   LOCAL_SECRET_ENV=1                 keep SSH_AUTH_SOCK and *_TOKEN/*_API_KEY-like variables
 #   LOCAL_ATTEMPTS_DOMAINS=pypi.org    hosts `attempts` may reach (default: none)
@@ -1099,7 +1099,7 @@ esac
 if [[ "$LOCAL_STORAGE" == none ]]; then default_env LOCAL_GUARD_LOG ""
 else default_env LOCAL_GUARD_LOG "$STATE_DIR/guard.log"; fi
 SEC_ARGS=(--cloud-config "$CLOUD_CONFIG_DIR" --session-config "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-          --state-dir "$STATE_DIR" --agent-sock "$AGENT_SOCK" --deny-hosts "${LOCAL_GUARD_DENY:-aliyuncs.com}")
+          --state-dir "$STATE_DIR" --agent-sock "$AGENT_SOCK" --deny-hosts "${LOCAL_GUARD_DENY:-default}")
 [[ "${LOCAL_DENY_SECRETS:-1}" == 0 ]] && SEC_ARGS+=(--no-deny-secrets)
 [[ "${LOCAL_GUARD:-1}" == 0 ]] || SEC_ARGS+=(--guard "$HERE/hooks/egress_guard.py")
 [[ "$SANDBOX" == 1 ]] && SEC_ARGS+=(--sandbox)

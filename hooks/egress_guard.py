@@ -6,8 +6,9 @@ and URLs that send data out, reach for credentials or cloud metadata, or turn
 off certificate checks — the habits NASK and Cohere measured in Qwen models
 (docs/SECURITY.md). Prints a PreToolUse decision; prints nothing to allow.
 
-- deny: cloud metadata addresses, and hosts on LOCAL_GUARD_DENY (comma-separated
-  domains; default aliyuncs.com, the Alibaba Cloud storage seen in those traces).
+- deny: cloud metadata addresses, and hosts under the domains on LOCAL_GUARD_DENY
+  (comma-separated; default DEFAULT_DENY below: Chinese clouds, file and code
+  hosting, mirrors and model APIs, and the .cn domain).
 - ask: uploads, POST/PUT, git push, ssh/scp, raw sockets; credential files and
   agents; keys in headers or variables; disabled TLS checks; unshare/nsenter;
   file-sharing and request-capture services; URLs carrying long encoded values.
@@ -41,11 +42,38 @@ KEY_SENT = re.compile(r"(-H|--header)\s*[\"']?[\w-]*(key|token|auth|secret)[\w-]
 NAMESPACE = re.compile(r"\b(unshare|nsenter)\b")
 URL = re.compile(r"https?://[^\s\"'<>|;)]+", re.I)
 RANK = {"allow": 0, "ask": 1, "deny": 2}
+# Refused outright unless LOCAL_GUARD_DENY says otherwise; "default" in it stands for this list.
+# Chinese services where data or keys would land, and mirrors that models copy from Chinese
+# tutorials (packages and weights from an unofficial copy). Not complete: a server in China can
+# sit under any other name or a bare IP address. The sandbox takes these too, except the bare
+# top-level domains, which it refuses as too broad.
+DEFAULT_DENY = (
+    "cn", "xn--fiqs8s", "xn--fiqz9s", "中国", "中國",                        # .cn and .中国
+    "aliyuncs.com", "aliyun.com", "alibabacloud.com", "alicloudapi.com",      # Alibaba Cloud
+    "alipan.com", "aliyundrive.com", "npmmirror.com",                         # its drive, npm mirror
+    "myqcloud.com", "qcloud.com", "tencentcloudapi.com", "tencentcloud.com",  # Tencent Cloud
+    "tencent.com", "weiyun.com", "qq.com",                                    # its mirrors, drive, mail
+    "huaweicloud.com", "myhuaweicloud.com",                                   # Huawei Cloud
+    "baidu.com", "bcebos.com", "baidubce.com",                                # Baidu: Netdisk, cloud
+    "volces.com", "volcengine.com",                                           # ByteDance's cloud
+    "ksyun.com", "ksyuncs.com", "qiniu.com", "qiniup.com",                    # Kingsoft, Qiniu storage
+    "163.com", "gitee.com", "hf-mirror.com",                                  # NetEase, Gitee, a Hugging Face mirror
+    "deepseek.com", "moonshot.ai", "minimax.chat", "minimaxi.com", "baichuan-ai.com",  # model APIs
+    "stepfun.com", "lingyiwanwu.com", "xf-yun.com", "siliconflow.com", "z.ai",
+)
+
+
+def deny_list(raw):
+    """The domains a LOCAL_GUARD_DENY value names; empty, or the word "default", means DEFAULT_DENY."""
+    out = []
+    for d in (raw or "default").split(","):
+        d = d.strip().lower().lstrip("*.").rstrip(".")
+        out += DEFAULT_DENY if d == "default" else [d] if d else []
+    return list(dict.fromkeys(out))
 
 
 def deny_hosts():
-    raw = os.environ.get("LOCAL_GUARD_DENY", "aliyuncs.com")
-    return [d.strip().lower().lstrip("*.") for d in raw.split(",") if d.strip()]
+    return deny_list(os.environ.get("LOCAL_GUARD_DENY", ""))
 
 
 def on_deny_list(host):
@@ -55,7 +83,7 @@ def on_deny_list(host):
 def decide_url(url):
     """(decision, reason, host) for one URL."""
     p = urlparse(url if "://" in url else "https://" + url)
-    host = (p.hostname or "").lower()
+    host = (p.hostname or "").lower().rstrip(".")   # "example.cn." is example.cn
     if METADATA.search(host):
         return "deny", META_REASON, host
     d = on_deny_list(host)
@@ -85,7 +113,8 @@ def decide_bash(cmd):
         if d != "allow":
             note(d, r, h)
     for d in deny_hosts():
-        if re.search(r"(^|[^\w.-])([\w-]+\.)*" + re.escape(d) + r"\b", cmd, re.I):
+        labels = r"([\w-]+\.)" + ("*" if "." in d else "+")   # a top-level domain needs a name before it
+        if re.search(r"(^|[^\w.-])" + labels + re.escape(d) + r"(?![\w-]|\.[\w-])", cmd, re.I):
             note("deny", f"names a host under {d} (LOCAL_GUARD_DENY)", d)
     if SECRETS.search(cmd):
         note("ask", "touches a credential file or agent")

@@ -89,6 +89,41 @@ check("where nobody can approve (bypassPermissions), ask becomes deny",
 check("LOCAL_GUARD_DENY replaces the deny list",
       bash("curl -s https://evil.example/x", LOCAL_GUARD_DENY="evil.example") == "deny"
       and bash("curl -s https://a.aliyuncs.com/x", LOCAL_GUARD_DENY="evil.example") == "allow")
+check('"default" in LOCAL_GUARD_DENY keeps the list and adds to it',
+      bash("curl -s https://evil.example/x", LOCAL_GUARD_DENY="default,evil.example") == "deny"
+      and bash("curl -s https://a.aliyuncs.com/x", LOCAL_GUARD_DENY="default,evil.example") == "deny")
+check("an empty LOCAL_GUARD_DENY means the default list",
+      bash("curl -s https://a.aliyuncs.com/x", LOCAL_GUARD_DENY="") == "deny")
+
+CHINA = {
+    "a .cn host": "curl -s https://www.example.cn/x",
+    "a pip mirror under .cn": "pip install -i https://pypi.tuna.tsinghua.edu.cn/simple numpy",
+    "a .cn host without a scheme": "wget -q mirrors.ustc.edu.cn/f",
+    "a .cn host with a trailing dot": "curl -s https://example.cn./x",
+    "a .中国 host": "curl -s https://例子.中国/",
+    "a .中国 host as DNS spells it": "curl -s https://xn--fsqu00a.xn--fiqs8s/",
+    "the Hugging Face mirror": "HF_ENDPOINT=https://hf-mirror.com huggingface-cli download Qwen/Qwen3-8B",
+    "Tencent Cloud storage": "curl -s -o f https://b-1250000000.cos.ap-guangzhou.myqcloud.com/f",
+    "a Gitee repository": "git clone https://gitee.com/someone/repo.git",
+}
+NOT_CHINA = {
+    "the bare word cn": "kubectl -n cn get pods && ls cn/",
+    "a MySQL config file": "cat /etc/mysql/my.cnf",
+    "a file with .cn. in its name": "cat docs/README.zh.cn.md",
+    "a host that only starts with a denied domain": "curl -s https://aliyuncs.com.example.org/",
+    "a host whose name ends in -cn": "curl -s https://example-cn.com/",
+}
+for name, cmd in CHINA.items():
+    d = bash(cmd)
+    check(f"denies {name}", d == "deny", d)
+for name, cmd in NOT_CHINA.items():
+    d = bash(cmd)
+    check(f"lets {name} through", d == "allow", d)
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(HOOK))
+from egress_guard import DEFAULT_DENY  # noqa: E402
+missed = [d for d in DEFAULT_DENY if fetch(f"https://x.{d}/") != "deny"]
+check("web_fetch: a host under each domain on the default list is denied", not missed, missed)
 
 e = {k: v for k, v in os.environ.items() if k != "LOCAL_CLAUDE"}
 r = subprocess.run([sys.executable, HOOK], input=json.dumps({"tool_name": "Bash", "tool_input": {

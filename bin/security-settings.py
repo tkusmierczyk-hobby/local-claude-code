@@ -16,6 +16,11 @@ import argparse
 import json
 import os
 import shlex
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
+from egress_guard import deny_list  # noqa: E402  (one deny list for the guard and the sandbox)
 
 # Credential files and folders under $HOME; a trailing "/" marks a folder.
 SECRETS = [".ssh/", ".netrc", ".aws/", ".config/gcloud/", ".azure/", ".kube/", ".docker/config.json",
@@ -59,8 +64,8 @@ def agent_dirs(agent_sock, runtime_dir):
 
 def denied_hosts(raw):
     hosts = []
-    for d in (x.strip().lower().lstrip("*.") for x in raw.split(",")):
-        if d:
+    for d in deny_list(raw):
+        if "." in d:                     # Claude Code refuses "*.cn" as too broad; the guard covers those
             hosts += [d, "*." + d]
     return hosts + METADATA_HOSTS
 
@@ -105,7 +110,8 @@ def main():
     p.add_argument("--sandbox", action="store_true")
     p.add_argument("--attempts", action="store_true", help="strict network allowlist (with --sandbox)")
     p.add_argument("--domains", default="", help="comma-separated hosts reachable under --attempts")
-    p.add_argument("--deny-hosts", default="aliyuncs.com", help="comma-separated domains refused outright")
+    p.add_argument("--deny-hosts", default="default", help="comma-separated domains refused outright; "
+                   "\"default\" stands for the guard's list")
     p.add_argument("--agent-sock", default="", help="the SSH agent socket in use ($SSH_AUTH_SOCK)")
     p.add_argument("--runtime-dir", default=os.environ.get("XDG_RUNTIME_DIR", ""))
     print(json.dumps(build(p.parse_args())))

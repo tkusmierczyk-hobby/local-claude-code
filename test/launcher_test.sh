@@ -591,6 +591,8 @@ else
 fi
 has "$(sess "$SBX")" 's["sandbox"]["enabled"] and s["sandbox"]["failIfUnavailable"] and not s["sandbox"]["allowUnsandboxedCommands"] and "*.aliyuncs.com" in s["sandbox"]["network"]["deniedDomains"] and "strictAllowlist" not in s["sandbox"]["network"]'
 check "safeguards: with bubblewrap and socat, commands run in the sandbox, denied hosts refused" $?
+has "$(sess "$SBX")" 'all(d.startswith("[") or ("." in d and not d.startswith(".") and not d.endswith(".") and ("*" not in d or (d.startswith("*.") and "*" not in d[2:] and d.count(".") >= 2))) for d in s["sandbox"]["network"]["deniedDomains"]) and {"*.qq.com", "hf-mirror.com", "*.aliyuncs.com"} <= set(s["sandbox"]["network"]["deniedDomains"])'
+check "safeguards: the sandbox gets the default deny list, in a form Claude Code accepts (no bare *.cn)" $?
 s="$(sess LOCAL_SANDBOX=0 "$SBX")"; has "$s" '"sandbox" not in s' && ! grep -q sandbox "$ROOT/sess-err"
 check "safeguards: LOCAL_SANDBOX=0 turns it off, without a notice" $?
 mkdir -p "$ROOT/prefix/socatenv/bin" "$ROOT/bwrap-only"; cp "$ROOT/sbx/socat" "$ROOT/prefix/socatenv/bin/"

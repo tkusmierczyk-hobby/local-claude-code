@@ -97,8 +97,14 @@ cannot, since it may come with a cloned repository.
 2. **The egress guard** (`LOCAL_GUARD`, `hooks/egress_guard.py`) checks every
    shell command and web fetch before it runs.
    - It **refuses** cloud metadata addresses and the domains in
-     `LOCAL_GUARD_DENY` (default `aliyuncs.com`, the Alibaba Cloud storage in
-     those traces).
+     `LOCAL_GUARD_DENY`. By default these are Chinese services where data or
+     keys would land: the Alibaba, Tencent, Huawei, Baidu and ByteDance
+     clouds, cloud drives, Gitee and model APIs. Also mirrors that models copy
+     from Chinese tutorials (`hf-mirror.com`, `npmmirror.com`, pip mirrors
+     under `.cn`), and the whole `.cn` domain. The list is `DEFAULT_DENY` in
+     `hooks/egress_guard.py`; `LOCAL_GUARD_DENY=default,example.com` adds to
+     it. The sandbox refuses the same domains, except bare `.cn`, which Claude
+     Code rejects as too broad.
    - It **asks you** before:
      - uploads, POST/PUT, `git push`, `ssh`/`scp` and raw sockets;
      - credential paths, and keys or tokens put into a request;
@@ -154,6 +160,9 @@ These were in place before:
 
 ## What they do not cover
 
+- **A list of domains is not a country filter.** A server in China can sit
+  under any other name or a bare IP address, and the guard does not look up
+  where an address is.
 - **Without the sandbox, the deny rules see only Claude Code's own tools and
   simple commands** such as `cat`. A program that opens the file itself,
   e.g. `python3 -c 'print(open(".../.netrc").read())'`, is not checked by
