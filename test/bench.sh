@@ -64,9 +64,16 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# The same model the launcher would load: LOCAL_MODEL_FILE (a path, or a name in
+# MODELS_DIR), else the newest match, a model in parts counting by its first part.
+if [[ -z "$MODEL" && -n "${LOCAL_MODEL_FILE:-}" ]]; then
+  MODEL="$LOCAL_MODEL_FILE"
+  [[ -f "$MODEL" ]] || MODEL="$MODELS_DIR/$LOCAL_MODEL_FILE"
+fi
 if [[ -z "$MODEL" ]]; then
   for pat in 'Qwen3.6-35B-A3B*.gguf' '*35B-A3B*.gguf' '*A3B*.gguf' '*.gguf'; do
-    MODEL="$(ls -t "$MODELS_DIR"/$pat 2>/dev/null | grep -v '\.part$' | grep -vi mmproj | head -1)"
+    MODEL="$(ls -t "$MODELS_DIR"/$pat 2>/dev/null | grep -v '\.part$' | grep -vi mmproj \
+             | grep -vE -- '-0*([2-9]|[1-9][0-9]+)-of-[0-9]+\.gguf$' | head -1)"
     [[ -n "$MODEL" ]] && break
   done
 fi
