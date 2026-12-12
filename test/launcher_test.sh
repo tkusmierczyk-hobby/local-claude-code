@@ -650,6 +650,9 @@ check "permission mode: a defaultMode in your settings.json or --settings wins" 
 echo '{"permissions": {"defaultMode": "bypassPermissions"}}' > "$ROOT/cloned/.claude/settings.json"
 has "$(cd "$ROOT/cloned" && sess)" 's["permissions"]["defaultMode"] == "default"'
 check "permission mode: a project's own settings.json cannot set it" $?
+sess >/dev/null; grep -qx "ENABLE_TOOL_SEARCH=false" "$ROOT/claude-env"; a=$?
+sess ENABLE_TOOL_SEARCH=true >/dev/null; grep -qx "ENABLE_TOOL_SEARCH=true" "$ROOT/claude-env"
+check "tool search: off, as its tool_reference blocks break the chat template; a value of yours is kept" $(( a || $? ))
 has "$(sess "$SBX" -- --settings '{"sandbox": {"allowUnsandboxedCommands": true, "network": {"deniedDomains": ["evil.example"]}}, "permissions": {"deny": ["Read(/x)"]}}')" \
   's["sandbox"]["allowUnsandboxedCommands"] and {"evil.example", "*.aliyuncs.com"} <= set(s["sandbox"]["network"]["deniedDomains"]) and {"Read(/x)", "Read(~/.ssh/**)"} <= set(s["permissions"]["deny"]) and s["sandbox"]["enabled"]'
 check "safeguards: your --settings merge into them, your values winning and lists joined" $?

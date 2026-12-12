@@ -169,6 +169,7 @@ or a running server is reused unchanged.
 | `LOCAL_CLAUDE_MD` | `~/.local-claude/CLAUDE.md` | Your standing instructions for local sessions, in every project: the local counterpart of `~/.claude/CLAUDE.md`. Loaded only if the file exists; keep it short, it is sent with every session |
 | `LOCAL_GLOBAL_CLAUDE_MD` | 0 | `1` also loads your global `~/.claude/CLAUDE.md`, which local sessions skip by default (~8k tokens on the reference machine) |
 | `LOCAL_RULES` | built-in | `""` disables the injected operating rules |
+| `ENABLE_TOOL_SEARCH` | `false` | Claude Code's own variable. On, Claude Code hides MCP tools (the web search) and rarely used ones behind a lookup tool, whose answer only Anthropic's API understands: the chat template rejects it, and the session fails with error 500 "Unexpected content part type tool_reference" as soon as the model looks a tool up. Off, every tool is sent in full: about 7k more prompt tokens, processed once per session. Per session |
 | `LOCAL_BACKEND` | `llamacpp` | `ollama` if you have one running |
 
 ### Safeguards

@@ -1040,6 +1040,14 @@ if [[ "${LOCAL_FEEDBACK:-0}" != "1" ]]; then
   done
 fi
 
+# Claude Code hides MCP and rarely used tools behind its ToolSearch tool. Its
+# answer is a "tool_reference" block, which Anthropic's API expands into the
+# tool's definition; llama-server hands it to the chat template, which rejects it
+# (500, "Unexpected content part type tool_reference"). So a session failed as
+# soon as the model looked up the web search. Every tool is sent in full instead,
+# ~7k more prompt tokens, prefilled once per session.
+default_env ENABLE_TOOL_SEARCH false
+
 # Where local sessions keep what Claude Code stores: transcripts (/resume), the
 # up-arrow prompt history, auto-memory notes and file snapshots (/rewind).
 # Under ~/.claude, a cloud session would pick all of it up on its own, so:
