@@ -79,6 +79,7 @@ local-claude bench --tune         # sweep --n-cpu-moe and --ubatch-size, store b
 local-claude pull <repo> <file> [sha256]
 local-claude init                 # scaffold hooks + CLAUDE.md into another project
 local-claude attempts N "task"    # best-of-N, gated on .claude/verify.sh
+local-claude pin [off]            # keep the Claude Code version you checked (see below)
 ```
 
 ## How it works
@@ -368,6 +369,26 @@ probe. So by default local sessions:
 
 `local-claude status` shows what is on. Each safeguard can be switched off, and
 some things are not covered: see [docs/SECURITY.md](docs/SECURITY.md).
+
+## Claude Code versions
+
+Claude Code updates itself every few days, and local sessions run whatever
+version your other Claude Code sessions installed last. A new version can break
+what local sessions rely on: 2.1.337 started them in auto mode, whose safety
+check cannot work against a local model, and the tool search of recent versions
+sends a message part the model's chat template rejects. To keep a version you have checked:
+
+```bash
+local-claude pin                      # local sessions keep the installed version
+LOCAL_CLAUDE_BIN=claude local-claude  # later: try the newest one in a session
+local-claude pin                      # and move to it once it works
+local-claude pin off                  # follow updates again
+```
+
+The kept copy is in `~/.local/share/local-claude/claude-code`. It is a hard link,
+which takes no space while Claude Code's own copy exists, and ~300 MB once its
+updater has deleted that. `local-claude status` shows the pinned version and any
+newer one installed. Without `pin`, local sessions follow updates.
 
 ## Tests
 

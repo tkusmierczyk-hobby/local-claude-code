@@ -24,6 +24,7 @@
 #   ./local-claude models                     # list local GGUFs
 #   ./local-claude init                       # scaffold hooks/CLAUDE.md in current project
 #   ./local-claude attempts N "task"          # best-of-N, gated on .claude/verify.sh
+#   ./local-claude pin [off | <binary>]       # keep this Claude Code version for local sessions
 #
 # Env:
 #   LOCAL_MODEL_FILE=~/models/x.gguf   pick a model explicitly (default: best in MODELS_DIR)
@@ -72,6 +73,7 @@
 #   LOCAL_WEBUI=1                      serve llama.cpp's own chat page (off by default)
 #   LOCAL_API_KEY=<key>                require this key on the server; sessions send it
 #   LOCAL_HOST=127.0.0.1               address the server listens on (this machine only)
+#   LOCAL_CLAUDE_BIN=<path>            run this Claude Code, not the pinned or installed one
 
 set -euo pipefail
 
@@ -783,10 +785,79 @@ secret_env_names() {
   done
 }
 
+# ---- Which Claude Code: `pin` --------------------------------------------------
+# Claude Code updates itself, a new version every few days, and your cloud
+# sessions share its install. A version can change what local sessions rely on
+# (2.1.337 started them in auto mode; tool search broke the chat template). So
+# `local-claude pin` keeps the version you checked in $PREFIX/claude-code, and
+# local sessions run it until you pin another; `pin off` follows updates again.
+# LOCAL_CLAUDE_BIN overrides both for a session, e.g. to test a newer version.
+PIN_FILE="$STATE_DIR/claude-pin"
+PIN_DIR="$PREFIX/claude-code"
+# claude_version BIN — the version a Claude Code binary reports (e.g. 2.1.346)
+claude_version() { "$1" --version 2>/dev/null | awk 'NR == 1 && $1 ~ /^[0-9]+\.[0-9.]+$/ {print $1}'; }
+# claude_bin — the Claude Code local sessions run, or a message saying why none
+claude_bin() {
+  local v
+  if [[ -n "${LOCAL_CLAUDE_BIN:-}" ]]; then
+    command -v "$LOCAL_CLAUDE_BIN" 2>/dev/null \
+      || { echo "[local-claude] LOCAL_CLAUDE_BIN=$LOCAL_CLAUDE_BIN is not a program" >&2; return 1; }
+  elif [[ -s "$PIN_FILE" ]]; then
+    v="$(cat "$PIN_FILE")"
+    [[ -x "$PIN_DIR/$v" ]] && { echo "$PIN_DIR/$v"; return 0; }
+    echo "[local-claude] Claude Code $v is pinned, but its copy, $PIN_DIR/$v, is gone." \
+         "Pin the installed version (local-claude pin), or follow updates (local-claude pin off)." >&2
+    return 1
+  else
+    command -v claude 2>/dev/null \
+      || { echo "[local-claude] Claude Code is not installed: see README.md, Install" >&2; return 1; }
+  fi
+}
+
+if [[ "${1:-}" == "pin" ]]; then
+  if [[ "${2:-}" == off ]]; then
+    rm -f "$PIN_FILE" "$PIN_DIR"/*; rmdir "$PIN_DIR" 2>/dev/null || true
+    echo "Local sessions now run the Claude Code that \`claude\` runs, following its updates."
+    exit 0
+  fi
+  src="$(command -v "${2:-${LOCAL_CLAUDE_BIN:-claude}}" 2>/dev/null)" \
+    || { echo "[local-claude] usage: local-claude pin [off | <claude binary>]; no program ${2:-${LOCAL_CLAUDE_BIN:-claude}}" >&2; exit 1; }
+  src="$(readlink -f "$src")"
+  v="$(claude_version "$src")"
+  [[ -n "$v" ]] || { echo "[local-claude] $src does not report a Claude Code version" >&2; exit 1; }
+  mkdir -p "$PIN_DIR"
+  if [[ ! -x "$PIN_DIR/$v" ]]; then
+    # A hard link costs no space while the original is there, and keeps the
+    # file when the updater deletes it; a copy across file systems.
+    ln -f "$src" "$PIN_DIR/$v.part" 2>/dev/null || cp "$src" "$PIN_DIR/$v.part"
+    mv -f "$PIN_DIR/$v.part" "$PIN_DIR/$v"
+  fi
+  [[ "$(claude_version "$PIN_DIR/$v")" == "$v" ]] \
+    || { rm -f "$PIN_DIR/$v"; echo "[local-claude] the kept copy of Claude Code $v does not run" >&2; exit 1; }
+  old="$(cat "$PIN_FILE" 2>/dev/null || true)"
+  echo "$v" > "$PIN_FILE"
+  for f in "$PIN_DIR"/*; do [[ "${f##*/}" == "$v" ]] || rm -f "$f"; done
+  echo "Local sessions run Claude Code $v${old:+ (was $old)}, kept in $PIN_DIR/$v."
+  exit 0
+fi
+
 # ---- `status` ----------------------------------------------------------------
 if [[ "${1:-}" == "status" ]]; then
   echo "backend:  $LOCAL_BACKEND"
   echo "binaries: $LLAMA_DIR ($(LD_LIBRARY_PATH="$LLAMA_DIR" "$LLAMA_DIR/llama-server" --version 2>&1 | head -1 | sed 's/version: //'))"
+  installed="$(c="$(command -v claude 2>/dev/null)" && claude_version "$c" || true)"
+  if [[ -n "${LOCAL_CLAUDE_BIN:-}" ]]; then
+    c="$(claude_bin 2>/dev/null || true)"
+    echo "claude:   ${c:+$(claude_version "$c") }(LOCAL_CLAUDE_BIN=$LOCAL_CLAUDE_BIN)"
+  elif [[ -s "$PIN_FILE" ]]; then
+    v="$(cat "$PIN_FILE")"
+    if [[ ! -x "$PIN_DIR/$v" ]]; then echo "claude:   $v pinned, but its copy is gone: local-claude pin, or pin off"
+    elif [[ -n "$installed" && "$installed" != "$v" ]]; then
+      echo "claude:   $v (pinned); \`claude\` is now $installed, which local sessions do not run until you pin it"
+    else echo "claude:   $v (pinned)"; fi
+  else
+    echo "claude:   ${installed:-not found} (follows updates; local-claude pin keeps this version)"
+  fi
   if llama_up; then
     props="$(curl -sf "${AUTH[@]}" "http://$LOCAL_HOST:$LOCAL_PORT/props" 2>/dev/null || echo '{}')"
     echo "server:   UP on http://$LOCAL_HOST:$LOCAL_PORT$([[ "$LOCAL_HOST" == 127.* || "$LOCAL_HOST" == localhost ]] && echo ' (this machine only)' || echo ' (reachable from the network)')"
@@ -936,6 +1007,9 @@ if [[ "${LOCAL_SEARCH:-1}" != "0" ]]; then
     *) echo "[local-claude] LOCAL_SEARCH_BACKEND takes requests or lynx (got: $LOCAL_SEARCH_BACKEND)" >&2; exit 1 ;;
   esac
 fi
+
+# A pinned Claude Code whose copy is gone fails here, before the model loads.
+CLAUDE_BIN="$(claude_bin)" || exit 1
 
 # ---- Bring the backend up ----------------------------------------------------
 if [[ "$LOCAL_BACKEND" == "ollama" ]]; then
@@ -1303,4 +1377,4 @@ for src in sys.argv[4:]:
 print(json.dumps(s))' "$EXCLUDE" "${NOTE_ARGS[@]}" "${USER_SETTINGS[@]}")"
 EXTRA_ARGS+=(--settings "$SETTINGS")
 
-exec claude --model "$LOCAL_MODEL" "${EXTRA_ARGS[@]}" "$@"
+exec "$CLAUDE_BIN" --model "$LOCAL_MODEL" "${EXTRA_ARGS[@]}" "$@"

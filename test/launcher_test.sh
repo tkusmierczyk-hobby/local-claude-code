@@ -653,6 +653,48 @@ check "permission mode: a project's own settings.json cannot set it" $?
 sess >/dev/null; grep -qx "ENABLE_TOOL_SEARCH=false" "$ROOT/claude-env"; a=$?
 sess ENABLE_TOOL_SEARCH=true >/dev/null; grep -qx "ENABLE_TOOL_SEARCH=true" "$ROOT/claude-env"
 check "tool search: off, as its tool_reference blocks break the chat template; a value of yours is kept" $(( a || $? ))
+
+# ---- pin: which Claude Code sessions run -----------------------------------------
+# mkcc VERSION — a Claude Code stand-in that reports VERSION and notes that it ran,
+# laid out as its installer does: bin/claude links to versions/VERSION
+mkcc() {
+  mkdir -p "$ROOT/cc/versions" "$ROOT/cc/bin"
+  { echo '#!/usr/bin/env bash'
+    echo "[ \"\${1:-}\" = --version ] && { echo '$1 (Claude Code)'; exit 0; }"
+    echo "echo $1 > \"\$ROOT/cc-ran\""
+    tail -n +2 "$ROOT/bin/claude"; } > "$ROOT/cc/versions/$1"
+  chmod +x "$ROOT/cc/versions/$1"; ln -sfn "$ROOT/cc/versions/$1" "$ROOT/cc/bin/claude"
+}
+CC="PATH=$ROOT/cc/bin:$PATH"
+ran() { rm -f "$ROOT/cc-ran"; sess "$@" >/dev/null; cat "$ROOT/cc-ran" 2>/dev/null; }
+lc() { env "$CC" "$@"; }                       # lc VAR=value... CMD — with the versioned claude on PATH
+mkcc 1.0.1
+[ "$(ran "$CC")" = 1.0.1 ] && grep -q "^claude:   1.0.1 (follows updates" <<< "$(lc "$HERE/local-claude" status 2>/dev/null)"
+check "pin: unpinned, sessions run the installed Claude Code, and status says it follows updates" $?
+out="$(lc "$HERE/local-claude" pin 2>&1)"
+[ "$(cat "$S/claude-pin")" = 1.0.1 ] && [ "$(stat -c %i "$ROOT/prefix/claude-code/1.0.1")" = "$(stat -c %i "$ROOT/cc/versions/1.0.1")" ] \
+  && grep -q "run Claude Code 1.0.1" <<< "$out"
+check "pin: keeps the installed version, as a hard link (no extra space)" $?
+mkcc 1.0.2; rm "$ROOT/cc/versions/1.0.1"       # the updater installs 1.0.2 and deletes 1.0.1
+[ "$(ran "$CC")" = 1.0.1 ] && grep -q "^claude:   1.0.1 (pinned); \`claude\` is now 1.0.2" <<< "$(lc "$HERE/local-claude" status 2>/dev/null)"
+check "pin: after an update deletes it, sessions still run the pinned version, and status names the new one" $?
+[ "$(ran "$CC" LOCAL_CLAUDE_BIN=claude)" = 1.0.2 ]
+check "pin: LOCAL_CLAUDE_BIN runs another one for a session (to test it before pinning)" $?
+out="$(lc "$HERE/local-claude" pin 2>&1)"
+[ "$(ran "$CC")" = 1.0.2 ] && [ "$(ls "$ROOT/prefix/claude-code")" = 1.0.2 ] && grep -q "(was 1.0.1)" <<< "$out"
+check "pin: pinning again moves to the installed version and drops the old copy" $?
+mkdir -p "$ROOT/cc/other"; mkcc 1.0.3; mv "$ROOT/cc/versions/1.0.3" "$ROOT/cc/other/"; ln -sfn "$ROOT/cc/versions/1.0.2" "$ROOT/cc/bin/claude"
+lc "$HERE/local-claude" pin "$ROOT/cc/other/1.0.3" >/dev/null 2>&1 && [ "$(ran "$CC")" = 1.0.3 ]
+check "pin: pin <binary> keeps that one" $?
+printf '#!/bin/sh\necho hello\n' > "$ROOT/cc/other/notclaude"; chmod +x "$ROOT/cc/other/notclaude"
+! lc "$HERE/local-claude" pin "$ROOT/cc/other/notclaude" >/dev/null 2>&1 && [ "$(cat "$S/claude-pin")" = 1.0.3 ]
+check "pin: a program that reports no Claude Code version is refused, the pin unchanged" $?
+rm "$ROOT/prefix/claude-code/1.0.3"
+rm -f "$ROOT/cc-ran"; err="$(lc "$HERE/local-claude" -p hi </dev/null 2>&1)"
+[ $? -ne 0 ] && [ ! -e "$ROOT/cc-ran" ] && grep -q "1.0.3 is pinned, but its copy" <<< "$err"
+check "pin: a pinned copy that is gone stops the session with a message, rather than running another version" $?
+lc "$HERE/local-claude" pin off >/dev/null && [ ! -e "$S/claude-pin" ] && [ ! -e "$ROOT/prefix/claude-code" ] && [ "$(ran "$CC")" = 1.0.2 ]
+check "pin: pin off follows the installed version again and removes the kept copies" $?
 has "$(sess "$SBX" -- --settings '{"sandbox": {"allowUnsandboxedCommands": true, "network": {"deniedDomains": ["evil.example"]}}, "permissions": {"deny": ["Read(/x)"]}}')" \
   's["sandbox"]["allowUnsandboxedCommands"] and {"evil.example", "*.aliyuncs.com"} <= set(s["sandbox"]["network"]["deniedDomains"]) and {"Read(/x)", "Read(~/.ssh/**)"} <= set(s["permissions"]["deny"]) and s["sandbox"]["enabled"]'
 check "safeguards: your --settings merge into them, your values winning and lists joined" $?
