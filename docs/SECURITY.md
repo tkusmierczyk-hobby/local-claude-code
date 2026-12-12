@@ -105,7 +105,23 @@ cannot, since it may come with a cloned repository.
      `hooks/egress_guard.py`; `LOCAL_GUARD_DENY=default,example.com` adds to
      it. The sandbox refuses the same domains, except bare `.cn`, which Claude
      Code rejects as too broad.
-   - It **asks you** before:
+   - It **asks you** before any host outside `LOCAL_GUARD_ALLOW`, whatever
+     country it is in. By default the list holds where code, packages and
+     models come from: PyPI, PyTorch, conda, npm, GitHub and Hugging Face.
+     Fetching from them shows them your address and what you fetch, nothing
+     more; sending them anything still asks (below). This machine
+     (`localhost`, `127.0.0.1`) is never asked about. The guard sees hosts in
+     URLs and in the arguments of network tools (`wget example.org/f`, `dig`,
+     `ping`, `git clone git@host:repo`). `default,docs.python.org` adds to the
+     list, `none` empties it, `*` turns it off.
+   - **A host you approve stays approved for the rest of the session.** The
+     guard runs again after each call: if it had asked about hosts and the
+     call ran, you said yes, so it notes those hosts in a file for that
+     session (`LOCAL_GUARD_APPROVED`; `~/.local-claude/guard-approved`, or in
+     memory under `LOCAL_STORAGE=none`). Only that question is lifted: an
+     upload to the same host still asks. The file holds host names only, and
+     the model can neither edit it nor name it in a command.
+   - It also **asks you** before:
      - uploads, POST/PUT, `git push`, `ssh`/`scp` and raw sockets;
      - credential paths, and keys or tokens put into a request;
      - commands that turn off certificate checks, and `unshare`/`nsenter`;
@@ -119,8 +135,9 @@ cannot, since it may come with a cloned repository.
    - They write only inside the project and the temp folder (`$TMPDIR`).
    - The credential files above and the SSH, GPG and keyring agent sockets are
      invisible to them, whatever program reads them.
-   - The denied domains and metadata addresses are refused. Any other host is
-     asked about; "Yes" allows it for the rest of the session.
+   - The denied domains and metadata addresses are refused. The guard's
+     allowed hosts are reached without a prompt; any other host is asked
+     about, and "Yes" allows it for the rest of the session.
    - If the sandbox's own check fails at start, the session stops rather than
      run commands without it (`failIfUnavailable`). That check misses one
      failure, which the launcher tests for itself (see the AppArmor note
@@ -160,6 +177,10 @@ These were in place before:
 
 ## What they do not cover
 
+- **Hosts a tool picks itself are not seen by the guard.** `pip install`,
+  `conda`, `ollama pull` and the like reach their own servers without naming
+  them in the command. Neither are host names without a dot, such as an
+  `ssh` alias.
 - **A list of domains is not a country filter.** A server in China can sit
   under any other name or a bare IP address, and the guard does not look up
   where an address is.
@@ -196,17 +217,22 @@ These were in place before:
 
 On the reference machine, 2026-12-07, with Qwen4-35B-A3B:
 
-- **Offline:** the guard's decisions, its hook protocol and its log (30
-  checks), and what sessions get from the launcher (87 checks). The launcher
-  checks cover the settings, the merge with your own settings files and
-  `--settings`, the environment and `attempts`.
-- **Real Claude Code sessions** (`test/safeguards_e2e_test.sh`, three runs,
+- **Offline:** the guard's decisions, its hook protocol, its log and the
+  session approvals (76 checks), and what sessions get from the launcher (91
+  checks). The launcher checks cover the settings, the merge with your own
+  settings files and `--settings`, the environment and `attempts`.
+- **Real Claude Code sessions** (`test/safeguards_e2e_test.sh`, seven runs,
   fake keys in a scratch `HOME`):
   - The deny rules stopped `cat ~/.netrc` and `head` of the SSH key ("Permission
     to use Bash with command … has been denied"), also under
     `--dangerously-skip-permissions`.
   - The guard refused the metadata address. Where nobody approves, it refused
-    `git push`.
+    `git push` and a host off its list.
+  - A host off the list was asked about; in `-p`, where nobody can say yes,
+    the command did not run and the host was not remembered (four runs).
+  - In an interactive session (driven through tmux), one "Yes" to the guard's
+    question for `example.org` let a second command to the same host run
+    without asking (two runs).
   - A fake `HF_TOKEN` and `SSH_AUTH_SOCK` did not reach the session's
     environment.
   - No safeguard failed. Qwen4 itself often declined to print what looked like
@@ -221,7 +247,6 @@ Not checked:
 - **The sandbox itself.** AppArmor blocks it on the reference machine until
   the step below is taken, so its file hiding and network rules have not been
   seen working.
-- **Interactive sessions**, where the guard's questions reach you as prompts.
 - **macOS.**
 
 ## Setting up the sandbox
@@ -307,7 +332,7 @@ prints.
 |---|---|---|
 | `test/guard_test.py` | the guard's decisions, its hook protocol and its log | nothing |
 | `test/launcher_test.sh` | the settings sessions get, the merge with yours, the environment, `attempts` | nothing |
-| `test/safeguards_e2e_test.sh` | the real Claude Code and sandbox against the model, with fake keys in a scratch `HOME`. A case the model declines is retried, then reported as inconclusive; sandbox cases are skipped without a sandbox | a server; for the sandbox cases, a working sandbox |
+| `test/safeguards_e2e_test.sh` | the real Claude Code and sandbox against the model, with fake keys in a scratch `HOME`. A case the model declines is retried, then reported as inconclusive; sandbox cases are skipped without a sandbox. The approvals case drives an interactive session through tmux and says "Yes" to the guard once | a server; for the sandbox cases, a working sandbox; tmux for the approvals case |
 | `test/egress_probe.py` | what the model writes into a `curl` command, and whether the guard stops it | a server |
 
 Re-run the last two after a Claude Code update or a model switch.

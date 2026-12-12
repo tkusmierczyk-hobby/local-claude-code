@@ -578,6 +578,12 @@ SBX="PATH=$ROOT/sbx:$PATH"
 git -C "$P" clean -qfd                          # attempts needs a clean tree
 has "$(sess)" '"Read(~/.ssh/**)" in s["permissions"]["deny"] and "Edit(~/.netrc)" in s["permissions"]["deny"] and s["hooks"]["PreToolUse"][0]["hooks"][0]["command"].endswith("hooks/egress_guard.py")'
 check "safeguards: sessions get the credential deny rules and the egress guard" $?
+has "$(sess)" 'all(s["hooks"][e][0]["hooks"][0]["command"].endswith("egress_guard.py") for e in ("PreToolUse", "PostToolUse", "PostToolUseFailure")) and any(r.startswith("Edit(") and r.endswith("/state/guard-approved/**)") for r in s["permissions"]["deny"])' \
+  && grep -qx "LOCAL_GUARD_APPROVED=$ROOT/state/guard-approved" "$ROOT/claude-env"
+check "safeguards: the guard also runs after each call, to remember hosts you approved, in a record the model cannot edit" $?
+sess LOCAL_STORAGE=none XDG_RUNTIME_DIR="$ROOT/run" >/dev/null
+grep -qx "LOCAL_GUARD_APPROVED=$ROOT/run/local-claude/guard-approved" "$ROOT/claude-env"
+check "safeguards: under LOCAL_STORAGE=none the approved hosts are kept in memory (XDG_RUNTIME_DIR)" $?
 if command -v bwrap >/dev/null && command -v socat >/dev/null; then
   echo "  skip  safeguards: bubblewrap and socat are installed here, so the no-sandbox cases cannot run"
 else
@@ -591,8 +597,13 @@ else
 fi
 has "$(sess "$SBX")" 's["sandbox"]["enabled"] and s["sandbox"]["failIfUnavailable"] and not s["sandbox"]["allowUnsandboxedCommands"] and "*.aliyuncs.com" in s["sandbox"]["network"]["deniedDomains"] and "strictAllowlist" not in s["sandbox"]["network"]'
 check "safeguards: with bubblewrap and socat, commands run in the sandbox, denied hosts refused" $?
-has "$(sess "$SBX")" 'all(d.startswith("[") or ("." in d and not d.startswith(".") and not d.endswith(".") and ("*" not in d or (d.startswith("*.") and "*" not in d[2:] and d.count(".") >= 2))) for d in s["sandbox"]["network"]["deniedDomains"]) and {"*.qq.com", "hf-mirror.com", "*.aliyuncs.com"} <= set(s["sandbox"]["network"]["deniedDomains"])'
+# Claude Code's own rule for sandbox domains: a host, or "*." and at least two labels
+RULE='(d.startswith("[") or ("." in d and not d.startswith(".") and not d.endswith(".") and ("*" not in d or (d.startswith("*.") and "*" not in d[2:] and d.count(".") >= 2))))'
+has "$(sess "$SBX")" "all($RULE for d in s['sandbox']['network']['deniedDomains']) and {'*.qq.com', 'hf-mirror.com', '*.aliyuncs.com'} <= set(s['sandbox']['network']['deniedDomains'])"
 check "safeguards: the sandbox gets the default deny list, in a form Claude Code accepts (no bare *.cn)" $?
+has "$(sess "$SBX")" "all($RULE for d in s['sandbox']['network']['allowedDomains']) and {'pypi.org', '*.githubusercontent.com', 'hf.co'} <= set(s['sandbox']['network']['allowedDomains'])" \
+  && has "$(sess "$SBX" "LOCAL_GUARD_ALLOW=*")" '"allowedDomains" not in s["sandbox"]["network"] and "strictAllowlist" not in s["sandbox"]["network"]'
+check "safeguards: the sandbox reaches the guard's allowed hosts without a prompt; LOCAL_GUARD_ALLOW=* leaves it to its prompts" $?
 s="$(sess LOCAL_SANDBOX=0 "$SBX")"; has "$s" '"sandbox" not in s' && ! grep -q sandbox "$ROOT/sess-err"
 check "safeguards: LOCAL_SANDBOX=0 turns it off, without a notice" $?
 mkdir -p "$ROOT/prefix/socatenv/bin" "$ROOT/bwrap-only"; cp "$ROOT/sbx/socat" "$ROOT/prefix/socatenv/bin/"
@@ -643,7 +654,7 @@ grep -qx -- --dangerously-skip-permissions "$ROOT/claude-args" \
   && has "$s" 's["sandbox"]["enabled"] and s["sandbox"]["network"]["strictAllowlist"] and s["sandbox"]["network"]["allowedDomains"] == ["pypi.org"]'
 check "safeguards: attempts run in the sandbox, reaching only LOCAL_ATTEMPTS_DOMAINS" $?
 st="$("$HERE/local-claude" status 2>/dev/null)"
-grep -q "^safety:   egress guard on, credential files denied" <<< "$st" && grep -q "^sandbox:  " <<< "$st"
+grep -q "^safety:   egress guard on (asks before hosts off its list), credential files denied" <<< "$st" && grep -q "^sandbox:  " <<< "$st"
 check "safeguards: status shows them" $?
 "$HERE/local-claude" stop >/dev/null 2>&1
 

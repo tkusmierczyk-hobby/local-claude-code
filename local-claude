@@ -63,6 +63,8 @@
 #                                      here / required / never (docs/SECURITY.md)
 #   LOCAL_GUARD=0                      no egress guard on commands and web fetches
 #   LOCAL_GUARD_DENY=default,a.com     domains the guard and sandbox refuse ("default": Chinese services, .cn)
+#   LOCAL_GUARD_ALLOW=default,a.com    domains reached without asking ("default": package indexes, GitHub,
+#                                      Hugging Face; "*": every host). Approved hosts stay approved per session
 #   LOCAL_DENY_SECRETS=0               let sessions read credential files (~/.ssh, ~/.netrc, ...)
 #   LOCAL_SECRET_ENV=1                 keep SSH_AUTH_SOCK and *_TOKEN/*_API_KEY-like variables
 #   LOCAL_ATTEMPTS_DOMAINS=pypi.org    hosts `attempts` may reach (default: none)
@@ -821,7 +823,9 @@ if [[ "${1:-}" == "status" ]]; then
     *)        echo "storage:  ${LOCAL_STORAGE} — ${CLAUDE_CONFIG_DIR:-$HOME/.claude}, shared with cloud sessions" ;;
   esac
   guards=()
-  [[ "${LOCAL_GUARD:-1}" != 0 ]] && guards+=("egress guard on") || guards+=("egress guard OFF")
+  if [[ "${LOCAL_GUARD:-1}" == 0 ]]; then guards+=("egress guard OFF")
+  elif a="${LOCAL_GUARD_ALLOW:-}"; [[ ",${a// /}," == *,\*,* ]]; then guards+=("egress guard on (any host without asking)")
+  else guards+=("egress guard on (asks before hosts off its list)"); fi
   [[ "${LOCAL_DENY_SECRETS:-1}" != 0 ]] && guards+=("credential files denied") || guards+=("credential files READABLE")
   if [[ "${LOCAL_SECRET_ENV:-0}" == 1 ]]; then guards+=("keys and agents in the environment KEPT")
   else n="$(secret_env_names | wc -l)"; guards+=("$n key or agent variable(s) kept out"); fi
@@ -1096,10 +1100,18 @@ case "${LOCAL_SANDBOX:=auto}" in
 esac
 # The guard's log: a line per refused or questioned call, with the host and the
 # reason, never the command. LOCAL_GUARD_LOG= keeps none.
-if [[ "$LOCAL_STORAGE" == none ]]; then default_env LOCAL_GUARD_LOG ""
-else default_env LOCAL_GUARD_LOG "$STATE_DIR/guard.log"; fi
+# Where it remembers the hosts you approved, a file per session: under none, in
+# memory ($XDG_RUNTIME_DIR, a RAM disk cleared at logout); empty = ask every time.
+if [[ "$LOCAL_STORAGE" == none ]]; then
+  default_env LOCAL_GUARD_LOG ""
+  default_env LOCAL_GUARD_APPROVED "${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/local-claude/guard-approved}"
+else
+  default_env LOCAL_GUARD_LOG "$STATE_DIR/guard.log"
+  default_env LOCAL_GUARD_APPROVED "$STATE_DIR/guard-approved"
+fi
 SEC_ARGS=(--cloud-config "$CLOUD_CONFIG_DIR" --session-config "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-          --state-dir "$STATE_DIR" --agent-sock "$AGENT_SOCK" --deny-hosts "${LOCAL_GUARD_DENY:-default}")
+          --state-dir "$STATE_DIR" --agent-sock "$AGENT_SOCK" --deny-hosts "${LOCAL_GUARD_DENY:-default}"
+          --allow-hosts "${LOCAL_GUARD_ALLOW:-default}" --approved-dir "$LOCAL_GUARD_APPROVED")
 [[ "${LOCAL_DENY_SECRETS:-1}" == 0 ]] && SEC_ARGS+=(--no-deny-secrets)
 [[ "${LOCAL_GUARD:-1}" == 0 ]] || SEC_ARGS+=(--guard "$HERE/hooks/egress_guard.py")
 [[ "$SANDBOX" == 1 ]] && SEC_ARGS+=(--sandbox)

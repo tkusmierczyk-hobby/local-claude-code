@@ -2,12 +2,13 @@
 """The safeguards part of a local session's settings, printed as JSON.
 
 - permissions.deny: no Read or Edit of credential files and folders;
-- hooks.PreToolUse: the egress guard (hooks/egress_guard.py) on shell commands
-  and web fetches;
+- hooks: the egress guard (hooks/egress_guard.py) before shell commands and web
+  fetches, and after them, to remember the hosts you approved; its record of
+  them cannot be edited (--approved-dir);
 - sandbox: Claude Code's sandbox for shell commands, where the same credential
-  paths and the agent sockets are unreadable and known-bad hosts are refused.
-  With --attempts, only the hosts in --domains are reachable, since nobody is
-  there to answer a prompt.
+  paths and the agent sockets are unreadable, known-bad hosts are refused and
+  the guard's allowed hosts need no prompt. With --attempts, only the hosts in
+  --domains are reachable, since nobody is there to answer a prompt.
 
 The launcher merges this with its other defaults and the user's own settings.
 Why each part exists: docs/SECURITY.md.
@@ -20,7 +21,7 @@ import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
-from egress_guard import deny_list  # noqa: E402  (one deny list for the guard and the sandbox)
+from egress_guard import allow_list, deny_list  # noqa: E402  (the guard's lists, for the sandbox too)
 
 # Credential files and folders under $HOME; a trailing "/" marks a folder.
 SECRETS = [".ssh/", ".netrc", ".aws/", ".config/gcloud/", ".azure/", ".kube/", ".docker/config.json",
@@ -70,6 +71,12 @@ def denied_hosts(raw):
     return hosts + METADATA_HOSTS
 
 
+def allowed_hosts(raw):
+    """The guard's allowed domains as the sandbox takes them; None when every host is."""
+    allowed = allow_list(raw)
+    return None if allowed is None else [h for d in allowed if "." in d for h in (d, "*." + d)]
+
+
 def build(a):
     home = os.path.expanduser("~")
     s = {}
@@ -81,8 +88,12 @@ def build(a):
             rules += [f"Read({r})", f"Edit({r})"]
         s["permissions"] = {"deny": rules}
     if a.guard:
-        s["hooks"] = {"PreToolUse": [{"matcher": GUARD_MATCHER, "hooks": [
-            {"type": "command", "command": shlex.quote(a.guard), "timeout": 10}]}]}
+        hook = {"matcher": GUARD_MATCHER, "hooks": [{"type": "command", "command": shlex.quote(a.guard),
+                                                     "timeout": 10}]}
+        s["hooks"] = {e: [dict(hook)] for e in ("PreToolUse", "PostToolUse", "PostToolUseFailure")}
+        if a.approved_dir:                   # the model must not approve hosts for you
+            s.setdefault("permissions", {}).setdefault("deny", []).append(
+                f"Edit({rule_path(a.approved_dir, home)}/**)")
     if a.sandbox:
         sb = {"enabled": True,
               "failIfUnavailable": True,          # a broken sandbox stops the session, never runs without it
@@ -96,6 +107,8 @@ def build(a):
         if a.attempts:
             sb["network"].update(strictAllowlist=True,
                                  allowedDomains=[d.strip() for d in a.domains.split(",") if d.strip()])
+        elif allowed_hosts(a.allow_hosts):
+            sb["network"]["allowedDomains"] = allowed_hosts(a.allow_hosts)
         s["sandbox"] = sb
     return s
 
@@ -112,6 +125,9 @@ def main():
     p.add_argument("--domains", default="", help="comma-separated hosts reachable under --attempts")
     p.add_argument("--deny-hosts", default="default", help="comma-separated domains refused outright; "
                    "\"default\" stands for the guard's list")
+    p.add_argument("--allow-hosts", default="default", help="comma-separated domains reached without a "
+                   "prompt; \"default\" stands for the guard's list, \"*\" for every host")
+    p.add_argument("--approved-dir", default="", help="where the guard records the hosts you approved")
     p.add_argument("--agent-sock", default="", help="the SSH agent socket in use ($SSH_AUTH_SOCK)")
     p.add_argument("--runtime-dir", default=os.environ.get("XDG_RUNTIME_DIR", ""))
     print(json.dumps(build(p.parse_args())))

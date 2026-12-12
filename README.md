@@ -360,8 +360,10 @@ probe. So by default local sessions:
 - run shell commands in Claude Code's sandbox, when it can run here
   (bubblewrap, socat, and on Ubuntu an AppArmor profile);
 - pass every command and web fetch through an egress guard that refuses cloud
-  metadata and denied hosts, and asks before uploads, `git push`, keys in
-  requests and disabled certificate checks;
+  metadata and denied hosts (Chinese services and `.cn` by default), asks
+  before any host outside a short list (package indexes, GitHub, Hugging Face)
+  and remembers your yes for the session, and asks before uploads, `git push`,
+  keys in requests and disabled certificate checks;
 - run `attempts` only inside the sandbox, with no network unless you list hosts.
 
 `local-claude status` shows what is on. Each safeguard can be switched off, and
