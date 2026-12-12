@@ -117,6 +117,17 @@ Local sessions read these settings files:
 | `~/.local-claude/claude/settings.json` | as user settings (`LOCAL_STORAGE=separate` or `none`) |
 | `~/.claude/settings.json` | only with `LOCAL_STORAGE=shared` |
 | `<project>/.claude/settings.json`, `settings.local.json` | always, as in any Claude Code session |
+
+**Permission mode.** Claude Code (2.1.337 and later) starts interactive sessions
+in auto mode, where a safety check on Anthropic's server decides which actions
+may run. In a local session that check reaches llama-server instead and fails,
+so every action stops at "Auto mode can't check actions in this session". The
+launcher therefore sets `permissions.defaultMode` to `default` ("manual mode"):
+Claude Code asks you before anything it is not allowed to do on its own.
+Shift+Tab switches the mode during a session, `--permission-mode acceptEdits`
+(or `plan`, …) picks one for a session, and `defaultMode` in your user settings
+or a `--settings` replaces the default. A project's own settings file cannot.
+
 Session options (storage, instructions, web tools, the switches above) apply to the
 next `local-claude`. Server options (split, micro-batch, threads, context, KV type,
 load mode, thinking) apply when the server starts: run `local-claude stop` first,

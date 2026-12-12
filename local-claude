@@ -1250,6 +1250,12 @@ def merge(ours, theirs):
 
 s = {"skipWebFetchPreflight": True}        # see the web tools above
 s.update(json.loads(os.environ["SEC"]))    # the safeguards
+# Claude Code starts interactive sessions in auto mode, whose safety check runs
+# on the Anthropic server. Through ANTHROPIC_BASE_URL it reaches llama-server
+# instead and fails, so every action would stop at a notice that auto mode
+# cannot check it. Local sessions start in the mode that asks you; --permission-mode,
+# Shift+Tab, or defaultMode in your settings choose another.
+s.setdefault("permissions", {})["defaultMode"] = "default"
 if os.environ["LOCAL_REMOTE"] != "1":
     s.update(autoUploadSessions=False,     # no mirroring to claude.ai
              remoteControlAtStartup=False,

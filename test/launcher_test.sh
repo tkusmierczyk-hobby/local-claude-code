@@ -614,7 +614,7 @@ if ! command -v socat >/dev/null; then
   check "safeguards: a socat installed in \$PREFIX/socatenv is found, and only it goes on PATH" $?
 fi
 rm -rf "$ROOT/prefix/socatenv" "$ROOT/prefix/sandbox-bin"
-has "$(sess LOCAL_GUARD=0 LOCAL_DENY_SECRETS=0 LOCAL_SANDBOX=0)" '"hooks" not in s and "permissions" not in s'
+has "$(sess LOCAL_GUARD=0 LOCAL_DENY_SECRETS=0 LOCAL_SANDBOX=0)" '"hooks" not in s and "deny" not in s["permissions"]'
 check "safeguards: LOCAL_GUARD=0 and LOCAL_DENY_SECRETS=0 leave out the guard and the deny rules" $?
 
 sess SSH_AUTH_SOCK=/tmp/agent.sock HF_TOKEN=x MY_API_KEY=x KAGGLE_KEY=x TOKENIZERS_PARALLELISM=false >/dev/null
@@ -639,6 +639,17 @@ mkdir -p "$ROOT/cloned/.claude"
 echo '{"sandbox": {"enabled": false, "allowUnsandboxedCommands": true}, "permissions": {"deny": []}}' > "$ROOT/cloned/.claude/settings.json"
 has "$(cd "$ROOT/cloned" && sess "$SBX")" 's["sandbox"]["enabled"] and not s["sandbox"]["allowUnsandboxedCommands"] and s["permissions"]["deny"]'
 check "safeguards: a project's own settings.json (say, a cloned repository's) cannot loosen them" $?
+has "$(sess)" 's["permissions"]["defaultMode"] == "default"' \
+  && has "$(sess LOCAL_GUARD=0 LOCAL_DENY_SECRETS=0 LOCAL_SANDBOX=0)" 's["permissions"] == {"defaultMode": "default"}'
+check "permission mode: sessions start in the mode that asks, not in auto mode (its check needs Anthropic's server)" $?
+echo '{"permissions": {"defaultMode": "acceptEdits"}}' > "$ROOT/config/settings.json"
+has "$(sess)" '"defaultMode" not in s["permissions"] and s["permissions"]["deny"]'; a=$?
+rm -f "$ROOT/config/settings.json"
+has "$(sess -- --settings '{"permissions": {"defaultMode": "plan"}}')" 's["permissions"]["defaultMode"] == "plan"'
+check "permission mode: a defaultMode in your settings.json or --settings wins" $(( a || $? ))
+echo '{"permissions": {"defaultMode": "bypassPermissions"}}' > "$ROOT/cloned/.claude/settings.json"
+has "$(cd "$ROOT/cloned" && sess)" 's["permissions"]["defaultMode"] == "default"'
+check "permission mode: a project's own settings.json cannot set it" $?
 has "$(sess "$SBX" -- --settings '{"sandbox": {"allowUnsandboxedCommands": true, "network": {"deniedDomains": ["evil.example"]}}, "permissions": {"deny": ["Read(/x)"]}}')" \
   's["sandbox"]["allowUnsandboxedCommands"] and {"evil.example", "*.aliyuncs.com"} <= set(s["sandbox"]["network"]["deniedDomains"]) and {"Read(/x)", "Read(~/.ssh/**)"} <= set(s["permissions"]["deny"]) and s["sandbox"]["enabled"]'
 check "safeguards: your --settings merge into them, your values winning and lists joined" $?
