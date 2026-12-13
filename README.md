@@ -441,8 +441,8 @@ model. The stack compensates automatically rather than hoping:
 | | |
 |---|---|
 | Operating rules injected into the system prompt | `LOCAL_RULES=""` to disable |
-| Syntax errors fed straight back to the model | `hooks/syntax_check.sh` on Write/Edit |
-| Cannot declare "done" while `.claude/verify.sh` fails | `hooks/verify_on_stop.sh`, max 2 retries |
+| Syntax errors fed straight back to the model | `hooks/syntax_check.sh` on Write/Edit, in projects set up with `local-claude init` |
+| Cannot declare "done" while `.claude/verify.sh` fails | `hooks/verify_on_stop.sh`, max 2 retries, in projects set up with `local-claude init` |
 | Web search and fetch through a local server, with Claude Code's own web tools off — see [Web search](#web-search) | `LOCAL_SEARCH=0` for no web access at all; `LOCAL_BUILTIN_WEBFETCH=1` allows the built-in fetch, with the Anthropic check skipped; `LOCAL_BUILTIN_WEBSEARCH=1` the built-in search |
 | Nothing goes to Anthropic, and local sessions keep their history apart from cloud sessions, or none at all — see [Privacy](#privacy) | `LOCAL_STORAGE=none` keeps nothing of the conversation; `LOCAL_SEARCH=0` sends nothing out. Any Claude Code variable or `--settings` key you set yourself wins over these defaults |
 | Your global `~/.claude/CLAUDE.md` is skipped: it is written for the cloud model and costs context | `LOCAL_GLOBAL_CLAUDE_MD=1` to load it anyway |
