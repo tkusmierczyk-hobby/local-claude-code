@@ -47,6 +47,7 @@ def secret_paths(home, cloud_cfg, session_cfg, state_dir):
     else:
         out.append((cloud_cfg, True))                 # cloud sessions' login, transcripts and memory
     out.append((os.path.join(state_dir, "brave-search.key"), False))
+    out.append((os.path.join(state_dir, "endpoints"), True))   # remote models' addresses and tokens
     return out
 
 

@@ -90,7 +90,7 @@ cannot, since it may come with a cloned repository.
    - cloud credentials (`~/.aws`, `~/.config/gcloud`, `~/.azure`, `~/.kube`, Docker);
    - Hugging Face and Kaggle tokens, `~/.pypirc` and `~/.npmrc`;
    - git's stored passwords, password stores, keyrings and browser profiles;
-   - the Brave key;
+   - the Brave key and remote endpoints' tokens (`~/.local-claude/endpoints/`);
    - `~/.claude`, the folder of your cloud sessions. Under
      `LOCAL_STORAGE=shared` it is the local sessions' own folder too, so only
      its login file is denied.

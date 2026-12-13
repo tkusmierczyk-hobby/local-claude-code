@@ -578,6 +578,8 @@ SBX="PATH=$ROOT/sbx:$PATH"
 git -C "$P" clean -qfd                          # attempts needs a clean tree
 has "$(sess)" '"Read(~/.ssh/**)" in s["permissions"]["deny"] and "Edit(~/.netrc)" in s["permissions"]["deny"] and s["hooks"]["PreToolUse"][0]["hooks"][0]["command"].endswith("hooks/egress_guard.py")'
 check "safeguards: sessions get the credential deny rules and the egress guard" $?
+has "$(sess)" 'any(r.startswith("Read(") and r.endswith("/state/endpoints/**)") for r in s["permissions"]["deny"])'
+check "safeguards: remote endpoints' tokens (state/endpoints) are denied too" $?
 has "$(sess)" 'all(s["hooks"][e][0]["hooks"][0]["command"].endswith("egress_guard.py") for e in ("PreToolUse", "PostToolUse", "PostToolUseFailure")) and any(r.startswith("Edit(") and r.endswith("/state/guard-approved/**)") for r in s["permissions"]["deny"])' \
   && grep -qx "LOCAL_GUARD_APPROVED=$ROOT/state/guard-approved" "$ROOT/claude-env"
 check "safeguards: the guard also runs after each call, to remember hosts you approved, in a record the model cannot edit" $?
