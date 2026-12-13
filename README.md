@@ -82,6 +82,34 @@ local-claude attempts N "task"    # best-of-N, gated on .claude/verify.sh
 local-claude pin [off]            # keep the Claude Code version you checked (see below)
 ```
 
+## Defaults
+
+What a plain `local-claude` does, the options you are most likely to change
+first. The model, thinking, context, host and split apply when the server
+starts (`local-claude stop` first); the rest to each session. Every option:
+[docs/TUNING.md](docs/TUNING.md).
+
+| Option | Default | What it does |
+|---|---|---|
+| `LOCAL_STORAGE` | `separate` | Conversations (transcripts, prompt history, the model's memory notes) are kept in `~/.local-claude/claude`, apart from your cloud sessions in `~/.claude`. `none` keeps nothing. |
+| `LOCAL_SEARCH` | on | The model can search the web and read pages through a small server on your computer; searches go to DuckDuckGo. `0` leaves it with no web access. |
+| `--permission-mode` | manual | Claude Code asks you before it edits files or runs commands. Its auto mode needs Anthropic's servers, so it cannot work here. |
+| `LOCAL_MODEL_FILE` | the best model in `~/models` | Which model the server loads. A file name or path picks another. |
+| `LOCAL_THINKING` | on | The model reasons step by step before it answers: slower, but better answers. `0` turns it off. |
+| `LOCAL_GLOBAL_CLAUDE_MD` | off | Your global `~/.claude/CLAUDE.md`, written for the cloud model, is not loaded. Local sessions read `~/.local-claude/CLAUDE.md` instead, if it exists. |
+| `LOCAL_GUARD` | on | Checks each command and page fetch. It blocks cloud metadata addresses and Chinese services, and asks you before data is uploaded or a site outside a short list (package indexes, GitHub, Hugging Face) is contacted. |
+| `LOCAL_SANDBOX` | `auto` | Commands run walled off, able to write only in the project folder and to temporary files, if this system supports it. If not, each session start says why. |
+| `LOCAL_DENY_SECRETS` | on | The model cannot read or edit files with passwords and keys: `~/.ssh`, `~/.netrc`, access tokens, browser profiles. |
+| `LOCAL_SECRET_ENV` | off | Commands the model runs cannot use your SSH agent, or tokens kept in environment variables. |
+| `local-claude pin` | not pinned | Local sessions run the newest Claude Code installed. `local-claude pin` keeps a version you have checked, so an update cannot break them. |
+| `LOCAL_BACKGROUND_TRAFFIC`, `LOCAL_FEEDBACK`, `LOCAL_REMOTE` | off | Claude Code sends nothing to Anthropic: no usage statistics, error or feedback reports, update checks or session mirroring to claude.ai. |
+| `LOCAL_RULES` | on | Extra rules in the model's instructions: plan first, change little, test before claiming success. They make up for a smaller model's weak spots. |
+| `LOCAL_MCP` | off | The model gets only the web search tools, not other MCP servers you have set up: their descriptions would take up its limited context. |
+| `LOCAL_CTX` | 131k tokens on an 8 GB card | How much of the conversation the model sees at once. Claude Code summarises older parts before it runs out. |
+| `LOCAL_HOST` | `127.0.0.1` | Only programs on this computer can reach the model server, not other machines on the network. |
+| `LOCAL_NCMOE`, `LOCAL_UBATCH` | the values `bench --tune` measured | How much of the model sits on the graphics card, and how much of a prompt is read at once. Together they set the speed; before tuning, a slow but safe split is used. |
+| `ENABLE_TOOL_SEARCH` | off | Claude Code describes all tools to the model up front instead of letting it look them up. The look-up works only with Anthropic's servers and fails here with error 500. |
+
 ## How it works
 
 A Mixture-of-Experts model stores far more than it reads. Qwen3.6-35B-A3B holds
