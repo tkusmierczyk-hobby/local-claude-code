@@ -30,7 +30,8 @@ Knobs (all optional):
                      google-chrome on PATH)
   CHROMIUM_PROFILE   its own profile, never yours (default:
                      ~/snap/chromium/common/local-claude-search for the snap,
-                     else ~/.local-claude/chromium-search)
+                     else ~/.local-claude/chromium-search); after each run it
+                     keeps only its cookies (see _forget_searches)
   CHROMIUM_TIMEOUT   seconds per page, per run (the pipe run, then the
                      --dump-dom fallback), default 40
   GOOGLE_MIN_INTERVAL, GOOGLE_JITTER, GOOGLE_COOLDOWN, GOOGLE_MAX_COOLDOWN and
@@ -70,9 +71,64 @@ def _chromium_profile() -> str:
     return os.path.join(common._state_dir(), "chromium-search")
 
 
+_MARKER = "local-claude-search-profile"  # marks a profile this server may empty
+# What a profile keeps between runs: the cookies (Google's consent, a solved
+# CAPTCHA), in both places Chromium has kept them, and Local State.
+_KEEP = {_MARKER, "Local State"} | {os.path.join(*p) for p in (
+    ("Default", "Cookies"), ("Default", "Cookies-journal"),
+    ("Default", "Network", "Cookies"), ("Default", "Network", "Cookies-journal"))}
+_warned_kept = False
+
+
+def _own_profile(root: str) -> bool:
+    """Whether the profile is the search browser's own, so it may be emptied.
+
+    The default folder always is. A folder named by CHROMIUM_PROFILE is only if
+    it was new or empty when this server first used it: one that already held
+    files may be someone's browser, whose history must not be deleted.
+    """
+    global _warned_kept
+    marker = os.path.join(root, _MARKER)
+    try:
+        if os.path.exists(marker):
+            return True
+        if os.environ.get("CHROMIUM_PROFILE") and os.path.isdir(root) and os.listdir(root):
+            if not _warned_kept:
+                _warned_kept = True
+                common.log("CHROMIUM_PROFILE held files before this server used it, so it is "
+                           "not emptied after searches: its history and cache keep the queries")
+            return False
+        os.makedirs(root, exist_ok=True)
+        open(marker, "a").close()
+        return True
+    except OSError:
+        return False
+
+
+def _forget_searches(root: str):
+    """Delete all of the profile but _KEEP.
+
+    Its Top Sites and HTTP cache (and History, given time) hold every query,
+    seen 2026-12-16, and that outside every LOCAL_STORAGE setting; nothing else
+    here keeps queries: the search log records tool names only.
+    """
+    for dirpath, dirnames, filenames in os.walk(root, topdown=False):
+        for name in filenames + dirnames:
+            path = os.path.join(dirpath, name)
+            if os.path.relpath(path, root) in _KEEP:
+                continue
+            try:
+                if os.path.isdir(path) and not os.path.islink(path):
+                    os.rmdir(path)  # fails, as it should, on a folder holding a kept file
+                else:
+                    os.unlink(path)
+            except OSError:
+                pass
+
+
 @contextmanager
 def _profile_lock():
-    """A profile serves one browser at a time.
+    """A profile serves one browser at a time, and keeps only its cookies after it.
 
     The lock's fd is moved up out of 3 and 4: Chromium's DevTools pipe is
     hardcoded to exactly those two fds, and a lock sitting on one of them
@@ -86,7 +142,13 @@ def _profile_lock():
         os.close(low)
     try:
         fcntl.flock(high, fcntl.LOCK_EX)
-        yield
+        root = _chromium_profile()
+        own = _own_profile(root)
+        try:
+            yield
+        finally:
+            if own:  # every caller has waited for or killed its browser by now
+                _forget_searches(root)
     finally:
         os.close(high)
 
@@ -161,13 +223,18 @@ def _command(url: str) -> list:
     return cmd
 
 
+class _Unreachable(Exception):
+    """The browser ran, but the page did not load (offline, DNS, refused)."""
+
+
 def _run_chromium(url: str) -> str:
     """The page's HTML once its scripts have run.
 
     Over the DevTools pipe first; any failure of that transport (a browser that
     will not serve the pipe, a stall, fds 3 and 4 in use) falls back to the
     plain --dump-dom run. Only transport failures fall back: a page that loads
-    and shows a CAPTCHA is an engine outcome, and is reported as one.
+    and shows a CAPTCHA is an engine outcome, and is reported as one; a page
+    that does not load raises _Unreachable, as the other run would fail alike.
     """
     try:
         return _run_cdp(url)
@@ -242,7 +309,8 @@ def _cdp_spawn():
     The child's ends are dup2'd straight onto 3 and 4, and only then are the
     originals closed. An earlier version parked them in temps first and closed
     a temp that had landed on 4 after the dup2, closing the reply pipe it had
-    just placed; pass_fds then named a closed fd.
+    just placed; pass_fds then named a closed fd. If the browser does not
+    start, all four are closed, or 3 and 4 would stay taken for good.
     """
     for fd in (3, 4):
         try:
@@ -267,14 +335,20 @@ def _cdp_spawn():
            # attaches; a user's browser reports false
            "--disable-blink-features=AutomationControlled",
            "--remote-debugging-pipe"]
-    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True,
-                         pass_fds=(3, 4))
-    for fd in (3, 4):  # the child holds its own references now
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+    try:
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True,
+                             pass_fds=(3, 4))
+    except BaseException:
+        os.close(cmd_fd)
+        os.close(rep_fd)
+        raise
+    finally:
+        for fd in (3, 4):  # the child holds its own references now, if it started
+            try:
+                os.close(fd)
+            except OSError:
+                pass
     return p, cmd_fd, rep_fd
 
 
@@ -339,7 +413,9 @@ def _cdp_page(cdp: "_Cdp", url: str, ua: str) -> str:
               # screenWidth/Height, not just width/height: without them the page
               # still sees headless's 800x600 screen
               "screenWidth": 1920, "screenHeight": 1080}, session=s, timeout=left())
-    cdp.send("Page.navigate", {"url": url}, session=s, timeout=left())
+    nav = cdp.send("Page.navigate", {"url": url}, session=s, timeout=left())
+    if nav.get("errorText"):  # e.g. net::ERR_INTERNET_DISCONNECTED; the DOM is Chromium's error page
+        raise _Unreachable(nav["errorText"])
     for _ in range(40):  # readyState, in real time: virtual time is a tell
         state = cdp.send("Runtime.evaluate",
                          {"expression": "document.readyState", "returnByValue": True},
@@ -423,7 +499,16 @@ class ChromiumEngine(DuckDuckGoPacing):
 
     def search(self, query: str, k: int = MAX_RESULTS):
         self._turn()
-        html = _run_chromium(self.url.format(q=urllib.parse.quote_plus(query)))
+        try:
+            html = _run_chromium(self.url.format(q=urllib.parse.quote_plus(query)))
+        except _Unreachable as e:
+            raise SearchUnavailable(f"{self.LABEL}'s page did not load in the browser ({e}): the "
+                                    f"network or {self.LABEL} failing; not a CAPTCHA and not a "
+                                    "configuration problem.")
+        except OSError as e:  # handed to the next engine, as when an engine is unreachable
+            raise SearchUnavailable(f"The browser that reads {self.LABEL}'s results could not run "
+                                    f"({type(e).__name__}); not a CAPTCHA and not a problem with "
+                                    f"{self.LABEL} or the network.")
         hits = list(self.result.finditer(html))
         results = []
         for m, nxt in zip(hits, hits[1:] + [None]):  # the snippet: the text up to the next result
@@ -452,7 +537,11 @@ BING = ChromiumEngine("bing", "Bing", "https://www.bing.com/search?setlang=en&q=
 
 
 def _lacks():
-    return None if CHROMIUM else "a Chromium browser (chromium on PATH, or CHROMIUM_BIN)"
+    if CHROMIUM and shutil.which(CHROMIUM):
+        return None
+    if os.environ.get("CHROMIUM_BIN"):
+        return f"a Chromium browser it can run, which CHROMIUM_BIN ({CHROMIUM}) is not"
+    return "a Chromium browser (chromium on PATH, or CHROMIUM_BIN)"
 
 
 # A server adds these to its own engines; see search_common.run_search for the format.

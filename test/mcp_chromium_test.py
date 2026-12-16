@@ -6,6 +6,7 @@ one speaking the DevTools pipe — so nothing here contacts a search engine or
 needs a browser.
 """
 import base64
+import errno
 import json
 import os
 import shutil
@@ -17,12 +18,27 @@ import time
 STATE = tempfile.mkdtemp()
 os.environ.update(LOCAL_CLAUDE_STATE=STATE, SEARCH_CACHE_TTL="0", GOOGLE_MIN_INTERVAL="0",
                   GOOGLE_JITTER="0", BING_MIN_INTERVAL="0", BING_JITTER="0")
-os.environ.pop("SEARCH_MCP_LOG", None)
+for var in ("SEARCH_MCP_LOG", "CHROMIUM_BIN", "CHROMIUM_PROFILE"):  # never the user's browser or profile
+    os.environ.pop(var, None)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mcp"))
 import search_chromium as C  # noqa: E402
 import search_server_lynx as L  # noqa: E402
 
 REAL_RUN = C._run_chromium  # the engine tests below replace it; the pipe tests need the real one
+
+
+def script(name, body):
+    path = os.path.join(STATE, name)
+    with open(path, "w") as fh:
+        fh.write(body)
+    os.chmod(path, 0o755)
+    return path
+
+
+fake = script("fake-chromium", "#!/bin/sh\nexit 0\n")  # a browser that starts and exits
+asked = []  # a stand-in DuckDuckGo, for the searches that hand over to it
+L.BACKENDS["ddg"] = ("DuckDuckGo", lambda: None, lambda q, k: asked.append("ddg") or
+                     [{"title": "From DuckDuckGo", "url": "https://example.net/", "snippet": ""}])
 
 # Its base64 needs padding, which Bing's links leave out.
 BING_LINK = base64.urlsafe_b64encode(b"https://example.org/bing1").decode().rstrip("=")
@@ -63,7 +79,7 @@ def check(name, cond):
     fails += not cond
 
 
-C.CHROMIUM = "/usr/bin/chromium"  # a stand-in: _run_chromium is replaced
+C.CHROMIUM = fake  # a stand-in: _run_chromium is replaced
 chromium("google")
 err, text = call("google")
 check("google: results read from the rendered page, title and snippet",
@@ -182,10 +198,6 @@ check("cdp: an Android phone's hints say mobile and arm",
 # --dump-dom. The real _run_chromium and _cdp_spawn are in the way, so the EOF
 # path itself is what triggers the fallback.
 C._run_chromium = REAL_RUN
-fake = os.path.join(STATE, "fake-chromium")
-with open(fake, "w") as fh:
-    fh.write("#!/bin/sh\nexit 0\n")
-os.chmod(fake, 0o755)
 C.CHROMIUM = fake
 C._USER_AGENT = ""  # the fake answers nothing; do not probe through it
 tried, seen = [], []
@@ -205,6 +217,141 @@ check("chromium: a browser that cannot serve the pipe falls back to --dump-dom",
       tried and html == "<html>fallback page</html>" and "--dump-dom" in seen[-1]
       and "--disable-blink-features=AutomationControlled" in seen[-1]
       and seen[-1][-1] == "https://example.org/page")
+
+# ---- a page that does not load -----------------------------------------------
+def browser(cmd_r, rep_w, answers):
+    """A stand-in browser answering every command by its method, until the pipe closes."""
+    buf = b""
+    while True:
+        while b"\x00" not in buf:
+            chunk = os.read(cmd_r, 65536)
+            if not chunk:
+                return
+            buf += chunk
+        line, buf = buf.split(b"\x00", 1)
+        msg = json.loads(line)
+        reply(rep_w, {"id": msg["id"], "result": answers.get(msg["method"], {})})
+
+
+cmd_r, cmd_w = os.pipe()
+rep_r, rep_w = os.pipe()
+t = threading.Thread(target=browser, daemon=True, args=(cmd_r, rep_w, {
+    "Target.createTarget": {"targetId": "T1"}, "Target.attachToTarget": {"sessionId": "S1"},
+    "Page.navigate": {"frameId": "F1", "errorText": "net::ERR_NAME_NOT_RESOLVED"}}))
+t.start()
+try:
+    C._cdp_page(C._Cdp(cmd_w, rep_r), "https://example.org/", "")
+    val = None
+except Exception as e:
+    val = e
+os.close(cmd_w)
+t.join(5)
+for fd in (cmd_r, rep_r, rep_w):
+    os.close(fd)
+check("cdp: a page that does not load raises, rather than Chromium's error page being read",
+      isinstance(val, C._Unreachable) and "ERR_NAME_NOT_RESOLVED" in str(val))
+
+def unreachable(url):
+    raise C._Unreachable("net::ERR_NAME_NOT_RESOLVED")
+
+
+real_run_cdp = C._run_cdp
+C._run_cdp = unreachable
+C._spawn = lambda cmd, timeout: (seen.append(cmd), b"")[1]
+seen.clear()
+try:
+    C._run_chromium("https://example.org/")
+    val = None
+except Exception as e:
+    val = e
+C._spawn, C._run_cdp = real_spawn, real_run_cdp
+check("chromium: a page that does not load is not rendered a second time the --dump-dom way",
+      isinstance(val, C._Unreachable) and not seen)
+
+
+def fails_with(exc):
+    def run(url):
+        opened.append(url)
+        raise exc
+    C._run_chromium = run
+
+
+fails_with(C._Unreachable("net::ERR_INTERNET_DISCONNECTED"))
+asked.clear()
+err, text = call("google,ddg")
+check("google: a page that does not load hands over to the next engine",
+      not err and asked == ["ddg"] and "From DuckDuckGo" in text)
+err, text = call("google")
+check("google: a page that does not load is reported as that, not as a changed layout",
+      err and "did not load" in text and "ERR_INTERNET_DISCONNECTED" in text and "layout" not in text)
+
+# ---- a browser that cannot run -------------------------------------------------
+fails_with(OSError(errno.ENOMEM, "Cannot allocate memory"))
+asked.clear()
+err, text = call("google,ddg")
+check("google: a browser that fails to run hands over to the next engine",
+      not err and asked == ["ddg"])
+err, text = call("google")
+check("google: ... and the error says it was the browser, not Google or the network",
+      err and "browser that reads Google's results could not run" in text)
+C._run_chromium = REAL_RUN
+
+C.CHROMIUM = os.path.join(STATE, "no-such-chromium")
+before = set(os.listdir("/dev/fd"))
+try:
+    C._cdp_spawn()
+    val = None
+except OSError as e:
+    val = e
+check("cdp: a browser that fails to start leaves no descriptor open, so 3 and 4 stay free",
+      isinstance(val, OSError) and set(os.listdir("/dev/fd")) == before)
+
+os.environ["CHROMIUM_BIN"] = C.CHROMIUM
+asked.clear()
+err, text = call("google,ddg")
+check("google: a CHROMIUM_BIN that is not a program is a setup error, like a missing key",
+      err and "CHROMIUM_BIN" in text and "configuration problem" in text and not asked)
+os.environ.pop("CHROMIUM_BIN")
+C.CHROMIUM = fake
+
+# ---- the profile keeps only its cookies ----------------------------------------
+# A stand-in browser that writes what Chromium does: the query in History, Top
+# Sites and the cache, a cookie, Local State and its singleton link.
+writer = script("writing-chromium", r'''#!/bin/sh
+for a; do case "$a" in --user-data-dir=*) d="${a#--user-data-dir=}";; esac; done
+mkdir -p "$d/Default/Network" "$d/Default/Cache/Cache_Data"
+echo query > "$d/Default/History"; echo query > "$d/Default/Top Sites"
+echo query > "$d/Default/Cache/Cache_Data/f_000001"
+echo cookie > "$d/Default/Network/Cookies"; echo state > "$d/Local State"
+ln -sf host-1 "$d/SingletonLock"
+''')
+
+
+def files(root):
+    return sorted(os.path.relpath(os.path.join(dp, f), root) for dp, _, fs in os.walk(root) for f in fs)
+
+
+def browse(profile=None):
+    """One run of the writer, through the profile lock as every browser run goes."""
+    if profile:
+        os.environ["CHROMIUM_PROFILE"] = profile
+    else:
+        os.environ.pop("CHROMIUM_PROFILE", None)
+    C._spawn([writer, f"--user-data-dir={C._chromium_profile()}"], 10)
+    return C._chromium_profile()
+
+
+KEPT = sorted([C._MARKER, "Local State", os.path.join("Default", "Network", "Cookies")])
+check("profile: after a run only the cookies are left: History, Top Sites and the cache are gone",
+      files(browse()) == KEPT)
+mine = os.path.join(STATE, "my-browser")
+os.makedirs(os.path.join(mine, "Default"))
+open(os.path.join(mine, "Default", "Bookmarks"), "w").close()
+check("profile: a CHROMIUM_PROFILE that already held files is never emptied (it may be a real browser's)",
+      {os.path.join("Default", "Bookmarks"), os.path.join("Default", "History")} <= set(files(browse(mine))))
+check("profile: a CHROMIUM_PROFILE that was new is the search browser's own, emptied the same way",
+      files(browse(os.path.join(STATE, "new-profile"))) == KEPT)
+os.environ.pop("CHROMIUM_PROFILE", None)
 
 C.CHROMIUM = ""
 err, text = call("google")

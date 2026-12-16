@@ -353,6 +353,12 @@ out=$(env PATH="$ROOT/nobin:/usr/bin:/bin" LOCAL_SEARCH=1 LOCAL_SEARCH_BACKEND=l
         SEARCH_BACKENDS=google "$HERE/local-claude" -p hi </dev/null 2>&1)
 [ $? -ne 0 ] && [[ "$out" == *Chromium* ]] && [ ! -e "$S/llama.pid" ]
 check "search: google with the lynx server but no Chromium fails before the model loads" $?
+# a CHROMIUM_BIN that is not a program, with a chromium on PATH: the server
+# would run CHROMIUM_BIN, so it alone counts
+out=$(LOCAL_SEARCH=1 LOCAL_SEARCH_BACKEND=lynx SEARCH_BACKENDS=google CHROMIUM_BIN="$ROOT/no-such-chromium" \
+        "$HERE/local-claude" -p hi </dev/null 2>&1)
+[ $? -ne 0 ] && [[ "$out" == *CHROMIUM_BIN* ]] && [ ! -e "$S/llama.pid" ]
+check "search: a CHROMIUM_BIN that is not a program fails before the model loads, though chromium is on PATH" $?
 
 # ---- GPU choice ----------------------------------------------------------------
 # device_for <--list-devices lines>... — the device the launcher picks

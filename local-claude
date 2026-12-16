@@ -134,6 +134,20 @@ search_backend() {
   else echo requests; fi
 }
 
+# Why the lynx server's google and bing have no browser, or nothing if they
+# have one. Like mcp/search_chromium.py: CHROMIUM_BIN alone when it is set.
+chromium_missing() {
+  local c
+  if [[ -n "${CHROMIUM_BIN:-}" ]]; then
+    command -v "$CHROMIUM_BIN" >/dev/null 2>&1 || echo "CHROMIUM_BIN ($CHROMIUM_BIN) is not a program it can run"
+    return 0
+  fi
+  for c in chromium chromium-browser google-chrome google-chrome-stable; do
+    command -v "$c" >/dev/null 2>&1 && return 0
+  done
+  echo "none on PATH, and no CHROMIUM_BIN"
+}
+
 # install.sh writes hardware-derived defaults here. They are loaded as HWENV_*,
 # not under their own names: exported as LOCAL_*, they would look exactly like a
 # choice the user made — outranking values `bench --tune` measured, and passed
@@ -915,9 +929,7 @@ if [[ "${1:-}" == "status" ]]; then
   else
     backend="$(search_backend)"
     engines="" backends="${SEARCH_BACKENDS:-ddg,searxng,brave}" chromium=""
-    for c in ${CHROMIUM_BIN:-} chromium chromium-browser google-chrome google-chrome-stable; do
-      command -v "$c" >/dev/null 2>&1 && { chromium=1; break; }
-    done
+    [[ -n "$(chromium_missing)" ]] || chromium=1
     for b in ${backends//,/ }; do
       b="${b,,}"
       if [[ "$b" == ddg ]]; then engines+=", then DuckDuckGo"
@@ -1003,11 +1015,8 @@ if [[ "${LOCAL_SEARCH:-1}" != "0" ]]; then
       searxng) [[ -n "${SEARXNG_URL:-}" ]] || { echo "[local-claude] SEARCH_BACKENDS names searxng, which needs SEARXNG_URL" >&2; exit 1; } ;;
       google|bing)
         [[ "$(search_backend)" == lynx ]] || { echo "[local-claude] SEARCH_BACKENDS names $b, which only the lynx search server serves (set LOCAL_SEARCH_BACKEND=lynx)" >&2; exit 1; }
-        have=0
-        for c in ${CHROMIUM_BIN:-} chromium chromium-browser google-chrome google-chrome-stable; do
-          command -v "$c" >/dev/null 2>&1 && { have=1; break; }
-        done
-        [[ "$have" == 1 ]] || { echo "[local-claude] SEARCH_BACKENDS names $b, which needs a Chromium browser on PATH (or CHROMIUM_BIN)" >&2; exit 1; } ;;
+        why="$(chromium_missing)"
+        [[ -z "$why" ]] || { echo "[local-claude] SEARCH_BACKENDS names $b, which needs a Chromium browser: $why" >&2; exit 1; } ;;
       *) echo "[local-claude] SEARCH_BACKENDS takes ddg, searxng, brave, google and bing (got: $b)" >&2; exit 1 ;;
     esac
   done

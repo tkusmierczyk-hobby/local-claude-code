@@ -314,6 +314,7 @@ web search you allow and the downloads you start. The details:
 | Server log | `~/.local-claude/llama-server.log` | timings and token counts of each request; no prompts | `LOCAL_SERVER_LOG=0`, when the server starts; the default under `LOCAL_STORAGE=none` |
 | Search log | `~/.local-claude/search-mcp.log` | the time and tool of each call; queries and URLs too with `LOCAL_SEARCH_LOG_QUERIES=1` | `LOCAL_STORAGE=none` |
 | DuckDuckGo pacing | `~/.local-claude/ddg-pacing.json` | times of the last search and of any pause | Not written with `LOCAL_SEARCH=0`, or when `SEARCH_BACKENDS` leaves DuckDuckGo out. Otherwise kept: every session reads it to space out its searches |
+| The search browser's profile, used only when `SEARCH_BACKENDS` names `google` or `bing` | `~/snap/chromium/common/local-claude-search` for the snap Chromium, else `~/.local-claude/chromium-search` | its cookies: Google's consent, a solved CAPTCHA. Everything else, history and cache included, is deleted after each search | Leave `google` and `bing` out |
 | Prompt cache | the server's memory | recent conversations, so the next turn starts faster | gone when the server stops |
 | Settings, tuning and downloads | `~/.local-claude/`, `~/models/*.log` | configuration, measurements, download progress | Kept: the launcher needs them to run. Download logs can be deleted once a download has finished |
 
