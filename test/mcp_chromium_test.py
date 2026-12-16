@@ -55,7 +55,8 @@ PAGES = {
     # Google's results page as of 2026-12-16, logged out: results only behind
     # opaque /goto links
     "goto": ('<a jsname="UWckNb" href="/goto?url=CAESZwHEIkXX&amp;gsessionid=x"><h3 class="LC20lb">'
-             'Sorting techniques</h3></a><cite>https://docs.python.org › howto</cite>'),
+             'Sorting techniques</h3></a><cite>https://docs.python.org › howto</cite>'
+             '<script nonce="n">(function(){var a=1})()</script><div>About sorting.</div><script>(fun'),
     # and its scripts, which mention consent.google.com, /sorry/ and captcha
     "scripted": ('<div>A layout this server cannot read</div><script nonce="n">'
                  '["Personalization \\u0026 cookies","https://consent.google.com/d?continue=x"];'
@@ -124,6 +125,8 @@ err, text = call("google")
 check("google: logged out, a result's address is Google's /goto link, shown with the site Google names",
       not err and "URL: https://www.google.com/goto?url=CAESZwHEIkXX&gsessionid=x" in text
       and "Sorting techniques" in text and "docs.python.org" in text)
+check("google: a snippet holds the page's text, not its scripts, even one cut off at the end",
+      "About sorting." in text and "function" not in text and "(fun" not in text)
 chromium("scripted")
 err, text = call("google")
 with open(os.path.join(STATE, "google-pacing.json")) as fh:

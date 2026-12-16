@@ -518,8 +518,13 @@ def _run_cdp(url: str, work=None):
                     pass
 
 
+def _without_code(html: str) -> str:
+    """The page without its scripts and styles, one cut off at the end included."""
+    return re.sub(r"<(script|style)\b.*?(</\1>|$)", " ", html, flags=re.S | re.I)
+
+
 def _text(html: str) -> str:
-    return " ".join(unescape(re.sub(r"<[^>]+>", " ", html)).split())
+    return " ".join(unescape(re.sub(r"<[^>]+>", " ", _without_code(html))).split())
 
 
 def _google_url(u: str) -> str:
@@ -588,7 +593,7 @@ class ChromiumEngine(DuckDuckGoPacing):
                 results.append({"title": _text(m.group(2)), "url": url, "snippet": _text(tail)[:300]})
         # The markers are looked for in the page, not in its code: the scripts of
         # every Google results page mention /sorry/ and captcha (seen 2026-12-16)
-        low = re.sub(r"<(script|style)\b.*?</\1>", " ", html, flags=re.S | re.I).lower()
+        low = _without_code(html).lower()
         # The consent page's own form, not any mention: every results page
         # links consent.google.com from its menu
         if not results and "consent.google.com/save" in low:
