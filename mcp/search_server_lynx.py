@@ -16,7 +16,8 @@ Search backends (default: DuckDuckGo lite; configurable via env):
   brave    Brave Search API             needs an API key in
                                         ~/.local-claude/brave-search.key
   google, bing  through a headless Chromium, only when named: see
-                search_chromium.py
+                search_chromium.py. Google's results are its own links,
+                which web_fetch opens there, one click each
 
 Other knobs (all optional):
   LYNX_BIN           path to the lynx binary (default: finds on PATH)
@@ -322,6 +323,11 @@ def _probe(url: str):
 def web_fetch(url: str, max_chars: int = 6000) -> str:
     if not re.match(r"^https?://", url, re.I):
         url = "https://" + url
+    note = ""
+    # a Google result, when Google is named: Google says where it leads
+    if search_chromium.is_google_link(url) and "google" in common._order()[0]:
+        url = search_chromium.open_google_link(url)
+        note = f"(Google's link leads to {url})\n\n"
     # lynx would follow a redirect on its own, past the public-address check, so
     # each hop is requested unfollowed and its target checked before the next.
     try:
@@ -337,7 +343,7 @@ def web_fetch(url: str, max_chars: int = 6000) -> str:
         ctype = hdrs.get("content-type", "").lower()
         if ctype and not any(t in ctype for t in TEXT_TYPES):
             size = hdrs.get("content-length")
-            return (f"(not a text page: {ctype.split(';')[0].strip()}"
+            return (f"{note}(not a text page: {ctype.split(';')[0].strip()}"
                     f"{f', {size} bytes' if size else ''}; nothing extracted)")
         raw = _run_lynx(url, follow=False)
     except RuntimeError as e:
@@ -347,7 +353,7 @@ def web_fetch(url: str, max_chars: int = 6000) -> str:
     if len(text) > max_chars:
         text = text[:max_chars] + (f"\n\n[...truncated at {max_chars} chars; refine "
                                    "with a more specific fetch if needed]")
-    return text or "(page rendered no extractable text)"
+    return note + (text or "(page rendered no extractable text)")
 
 
 # ---- the MCP side, shared with the other search server (search_common.py) ----

@@ -25,6 +25,11 @@ detectable. Over the pipe, Bing answered a live search on 2026-12-14 with 10
 on-topic results in 2.3 s; Google was not retested that day, its bot check
 still being active.
 
+Logged out, Google links each result only through google.com/goto?url=<an
+opaque token> (2026-12-16): the page holds no result's address. Such a link is
+the result's URL; web_fetch opens it with open_google_link, one click at a
+time, and reads the page behind it with lynx.
+
 Knobs (all optional):
   CHROMIUM_BIN       the browser (default: chromium, chromium-browser or
                      google-chrome on PATH)
@@ -35,8 +40,9 @@ Knobs (all optional):
   CHROMIUM_TIMEOUT   seconds per page, per run (the pipe run, then the
                      --dump-dom fallback), default 40
   GOOGLE_MIN_INTERVAL, GOOGLE_JITTER, GOOGLE_COOLDOWN, GOOGLE_MAX_COOLDOWN and
-  the same BING_ ones: as the DDG_ ones; default 15 s between searches, and a
-  30 min pause after a CAPTCHA, doubling up to 2 h
+  the same BING_ ones: as the DDG_ ones; default 15 s between requests (for
+  Google, searches and opened links alike), and a 30 min pause after a bot
+  check, doubling up to 2 h
 """
 import base64
 import fcntl
@@ -51,7 +57,7 @@ import time
 import urllib.parse
 from contextlib import contextmanager
 from html import unescape
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import search_common as common
 from search_common import MAX_RESULTS, DuckDuckGoPacing, SearchSetupError, SearchUnavailable
@@ -246,7 +252,7 @@ def _run_chromium(url: str) -> str:
 
 class _Cdp:
     """A Chromium DevTools pipe session: NUL-terminated JSON both ways, replies
-    matched to requests by id, events skipped.
+    matched to requests by id, events skipped unless their method is in watch.
 
     Bare --remote-debugging-pipe is ASCIIZ mode (Chromium's
     devtools_pipe_handler.cc): every message is JSON bytes ending in NUL.
@@ -257,25 +263,45 @@ class _Cdp:
         self.cmd_fd, self.rep_fd = cmd_fd, rep_fd
         self.buf = b""
         self.next_id = 0
+        self.replies, self.events = {}, []  # read ahead of whoever waits for them
+        self.watch = ()  # the event methods kept in self.events
 
-    def send(self, method: str, params: dict = None, session: str = None,
-             timeout: float = 10.0) -> dict:
-        """One request, waited for. Raises RuntimeError on an error reply, EOF
-        or a deadline: every failure here means the run falls back."""
+    def post(self, method: str, params: dict = None, session: str = None) -> int:
+        """Send a request without waiting; recv(its id) gets the reply."""
         self.next_id += 1
         msg = {"id": self.next_id, "method": method, "params": params or {}}
         if session:
             msg["sessionId"] = session
         os.write(self.cmd_fd, json.dumps(msg).encode() + b"\x00")
-        reply = self.recv(self.next_id, timeout)
+        return self.next_id
+
+    def send(self, method: str, params: dict = None, session: str = None,
+             timeout: float = 10.0) -> dict:
+        """One request, waited for. Raises RuntimeError on an error reply, EOF
+        or a deadline: every failure here means the run falls back."""
+        reply = self.recv(self.post(method, params, session), timeout)
         if "error" in reply:
             err = reply["error"]
             raise RuntimeError(f"{method} failed: {err.get('message', err)}")
         return reply.get("result", {})
 
     def recv(self, want_id: int, timeout: float = 10.0) -> dict:
+        return self._until(lambda: self.replies.pop(want_id, None), timeout)
+
+    def event(self, method: str, timeout: float = 10.0) -> dict:
+        """The next event of a method in watch."""
+        def found():
+            for i, e in enumerate(self.events):
+                if e.get("method") == method:
+                    return self.events.pop(i)
+        return self._until(found, timeout)
+
+    def _until(self, found, timeout: float) -> dict:
         deadline = time.time() + timeout
         while True:
+            got = found()
+            if got is not None:
+                return got
             left = deadline - time.time()
             if left <= 0:
                 raise RuntimeError(f"no DevTools reply within {timeout:g}s")
@@ -284,8 +310,10 @@ class _Cdp:
                 msg = json.loads(line)
             except ValueError as e:
                 raise RuntimeError(f"malformed DevTools message ({e})") from e
-            if msg.get("id") == want_id:  # anything else is an event: skip it
-                return msg
+            if "id" in msg:
+                self.replies[msg["id"]] = msg
+            elif msg.get("method") in self.watch:
+                self.events.append(msg)
 
     def _line(self, timeout: float) -> bytes:
         deadline = time.time() + timeout
@@ -394,6 +422,56 @@ def _cdp_page(cdp: "_Cdp", url: str, ua: str) -> str:
     def left():
         return max(0.5, deadline - time.time())
 
+    s = _cdp_tab(cdp, ua, left)
+    nav = cdp.send("Page.navigate", {"url": url}, session=s, timeout=left())
+    if nav.get("errorText"):  # e.g. net::ERR_INTERNET_DISCONNECTED; the DOM is Chromium's error page
+        raise _Unreachable(nav["errorText"])
+    for _ in range(40):  # readyState, in real time: virtual time is a tell
+        state = cdp.send("Runtime.evaluate",
+                         {"expression": "document.readyState", "returnByValue": True},
+                         session=s, timeout=left())
+        if state.get("result", {}).get("value") == "complete":
+            break
+        time.sleep(0.25)
+    time.sleep(0.7)  # let late scripts settle
+    dom = cdp.send("Runtime.evaluate",
+                   {"expression": "document.documentElement.outerHTML", "returnByValue": True},
+                   session=s, timeout=left())
+    return dom.get("result", {}).get("value") or ""
+
+
+def _cdp_click(cdp: "_Cdp", url: str, ua: str) -> tuple:
+    """Open one of Google's result links as a click on its results page would,
+    and stop at Google's answer: (HTTP status, where it redirects or "").
+
+    The request is cancelled once Google has answered, so the site behind the
+    link is never contacted from the browser; web_fetch reads it with lynx.
+    """
+    deadline = time.time() + CHROMIUM_TIMEOUT
+
+    def left():
+        return max(0.5, deadline - time.time())
+
+    s = _cdp_tab(cdp, ua, left)
+    cdp.watch = ("Fetch.requestPaused",)
+    # paused at Google's answer: the link's own address, whatever its query
+    cdp.send("Fetch.enable", {"patterns": [{"urlPattern": url.split("?", 1)[0] + "*",
+                                            "requestStage": "Response"}]}, session=s, timeout=left())
+    # Google's results pages send only their origin as the referrer
+    nav = cdp.post("Page.navigate", {"url": url, "referrer": urljoin(url, "/"),
+                                     "transitionType": "link"}, session=s)
+    paused = cdp.event("Fetch.requestPaused", left())["params"]
+    cdp.send("Fetch.failRequest", {"requestId": paused["requestId"], "errorReason": "Aborted"},
+             session=s, timeout=left())
+    cdp.recv(nav, left())  # the navigation ends there, aborted
+    if paused.get("responseErrorReason"):  # offline, DNS, refused
+        raise _Unreachable(paused["responseErrorReason"])
+    headers = {h["name"].lower(): h["value"] for h in paused.get("responseHeaders") or []}
+    return paused.get("responseStatusCode", 0), headers.get("location", "")
+
+
+def _cdp_tab(cdp: "_Cdp", ua: str, left) -> str:
+    """A new tab, set up to look like a user's browser; returns its session id."""
     target = cdp.send("Target.createTarget", {"url": "about:blank"}, timeout=left())
     attached = cdp.send("Target.attachToTarget", {"targetId": target.get("targetId", ""),
                                                   "flatten": True}, timeout=left())
@@ -413,30 +491,17 @@ def _cdp_page(cdp: "_Cdp", url: str, ua: str) -> str:
               # screenWidth/Height, not just width/height: without them the page
               # still sees headless's 800x600 screen
               "screenWidth": 1920, "screenHeight": 1080}, session=s, timeout=left())
-    nav = cdp.send("Page.navigate", {"url": url}, session=s, timeout=left())
-    if nav.get("errorText"):  # e.g. net::ERR_INTERNET_DISCONNECTED; the DOM is Chromium's error page
-        raise _Unreachable(nav["errorText"])
-    for _ in range(40):  # readyState, in real time: virtual time is a tell
-        state = cdp.send("Runtime.evaluate",
-                         {"expression": "document.readyState", "returnByValue": True},
-                         session=s, timeout=left())
-        if state.get("result", {}).get("value") == "complete":
-            break
-        time.sleep(0.25)
-    time.sleep(0.7)  # let late scripts settle
-    dom = cdp.send("Runtime.evaluate",
-                   {"expression": "document.documentElement.outerHTML", "returnByValue": True},
-                   session=s, timeout=left())
-    return dom.get("result", {}).get("value") or ""
+    return s
 
 
-def _run_cdp(url: str) -> str:
-    """The page over the DevTools pipe; raises on any transport-level failure."""
+def _run_cdp(url: str, work=None):
+    """work(session, url, user agent) in a browser over the DevTools pipe, by
+    default _cdp_page; raises on any transport-level failure."""
     ua = _user_agent()  # before the lock: the probe spawns its own browser
     with _profile_lock():
         proc, cmd_fd, rep_fd = _cdp_spawn()
         try:
-            return _cdp_page(_Cdp(cmd_fd, rep_fd), url, ua)
+            return (work or _cdp_page)(_Cdp(cmd_fd, rep_fd), url, ua)
         finally:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)  # its helper processes too
@@ -458,8 +523,12 @@ def _text(html: str) -> str:
 
 
 def _google_url(u: str) -> str:
-    """A result's real URL; links within Google itself (related searches) give ""."""
+    """A result's real URL, or Google's own link to it: logged out, Google
+    shows only that (/goto, an opaque token; web_fetch opens it, see
+    open_google_link). Other links within Google (related searches) give ""."""
     p = urlparse(u)
+    if p.path == "/goto" and p.hostname in (None, "www.google.com", "google.com"):
+        return urljoin("https://www.google.com/", u)
     if p.hostname in ("www.google.com", "google.com"):
         return parse_qs(p.query).get("q", [""])[0] if p.path == "/url" else ""
     return u
@@ -493,9 +562,10 @@ class ChromiumEngine(DuckDuckGoPacing):
 
     def _refusing(self, seconds: float) -> str:
         return (f"{self.LABEL} is refusing automated searches from this machine for now (it "
-                "answered with a CAPTCHA; not a configuration problem). No search is sent to it "
-                f"for {max(1, round(seconds / 60))} min, because searching during the block "
-                f"prolongs it. The user can solve the CAPTCHA in the search browser: {self._open_it()}.")
+                "answered with its bot check, a CAPTCHA or a 'checking your request' page; not a "
+                f"configuration problem). Nothing is sent to it for {max(1, round(seconds / 60))} "
+                "min, because searching during the block prolongs it. The user can pass the "
+                f"check in the search browser: {self._open_it()}.")
 
     def search(self, query: str, k: int = MAX_RESULTS):
         self._turn()
@@ -546,6 +616,46 @@ def _lacks():
     if os.environ.get("CHROMIUM_BIN"):
         return f"a Chromium browser it can run, which CHROMIUM_BIN ({CHROMIUM}) is not"
     return "a Chromium browser (chromium on PATH, or CHROMIUM_BIN)"
+
+
+def is_google_link(url: str) -> bool:
+    """Whether url is one of Google's links to a result (see _google_url)."""
+    p = urlparse(url)
+    return p.hostname in ("www.google.com", "google.com") and p.path == "/goto"
+
+
+def open_google_link(url: str) -> str:
+    """Where one of Google's result links leads, asked of Google as one click.
+
+    One at a time, through Google's own pacing: a click waits its turn among
+    the searches and is refused while Google is paused. Opening the links of a
+    search in a burst got the first five answered, then every one met Google's
+    "checking your request" page (2026-12-16), so that page counts as its bot
+    check and pauses Google. Raises SearchUnavailable (SearchBlocked) or
+    SearchSetupError, with a message for the model, when there is no address.
+    """
+    missing = _lacks()
+    if missing:
+        raise SearchSetupError(f"Opening a Google result link needs {missing}. This is a "
+                               "configuration problem: tell the user.")
+    GOOGLE._turn()
+    try:
+        status, where = _run_cdp(url, _cdp_click)
+    except _Unreachable as e:
+        raise SearchUnavailable(f"Google's link did not load in the browser ({e}): the network "
+                                "or Google failing; not a CAPTCHA and not a configuration problem.")
+    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+        raise SearchUnavailable(f"The browser that opens Google's links could not run "
+                                f"({type(e).__name__}); not a problem with Google or the network.")
+    where = urljoin("https://www.google.com/", where) if where else ""
+    to_google = urlparse(where).hostname in ("www.google.com", "google.com")
+    if 300 <= status < 400 and where.startswith(("http://", "https://")) and not to_google:
+        GOOGLE._record_outcome(False, True)
+        return where
+    GOOGLE._record_outcome(status == 200 or "/sorry/" in where, False)  # raises if blocked
+    raise SearchUnavailable(f"Google answered its result link with HTTP {status} and no address "
+                            "to go on to; the link may have expired. Not a configuration problem: "
+                            "search again for a fresh link.")
 
 
 # A server adds these to its own engines; see search_common.run_search for the format.

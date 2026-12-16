@@ -52,12 +52,14 @@ PAGES = {
     "sorry": '<form action="/sorry/index">Our systems have detected unusual traffic</form>',
     "consent": '<form action="https://consent.google.com/save">Before you continue to Google</form>',
     "changed": "<html><body>Something new</body></html>",
-    # Google's results page as of 2026-12-16: results only behind opaque /goto
-    # links, and scripts that mention consent.google.com, /sorry/ and captcha
+    # Google's results page as of 2026-12-16, logged out: results only behind
+    # opaque /goto links
     "goto": ('<a jsname="UWckNb" href="/goto?url=CAESZwHEIkXX&amp;gsessionid=x"><h3 class="LC20lb">'
-             'Sorting techniques</h3></a><cite>https://docs.python.org › howto</cite><script nonce="n">'
-             '["Personalization \\u0026 cookies","https://consent.google.com/d?continue=x"];'
-             'var hasCaptchaSupport=true;if(u.indexOf("/sorry/index")>-1){}</script>'),
+             'Sorting techniques</h3></a><cite>https://docs.python.org › howto</cite>'),
+    # and its scripts, which mention consent.google.com, /sorry/ and captcha
+    "scripted": ('<div>A layout this server cannot read</div><script nonce="n">'
+                 '["Personalization \\u0026 cookies","https://consent.google.com/d?continue=x"];'
+                 'var hasCaptchaSupport=true;if(u.indexOf("/sorry/index")>-1){}</script>'),
 }
 opened = []  # the URL of each page Chromium was asked for
 
@@ -118,6 +120,11 @@ err, text = call("google")
 check("google: a page with no results it can read is reported, not taken as no results",
       err and "found no results in" in text)
 chromium("goto")
+err, text = call("google")
+check("google: logged out, a result's address is Google's /goto link, shown with the site Google names",
+      not err and "URL: https://www.google.com/goto?url=CAESZwHEIkXX&gsessionid=x" in text
+      and "Sorting techniques" in text and "docs.python.org" in text)
+chromium("scripted")
 err, text = call("google")
 with open(os.path.join(STATE, "google-pacing.json")) as fh:
     paused = json.load(fh).get("until", 0) > time.time()
@@ -366,6 +373,133 @@ check("profile: a CHROMIUM_PROFILE that already held files is never emptied (it 
 check("profile: a CHROMIUM_PROFILE that was new is the search browser's own, emptied the same way",
       files(browse(os.path.join(STATE, "new-profile"))) == KEPT)
 os.environ.pop("CHROMIUM_PROFILE", None)
+
+# ---- opening a Google result link: one click ------------------------------------
+def clicking_browser(cmd_r, rep_w, status, location, seen):
+    """A stand-in browser for one click: answers the tab's setup, pauses the
+    navigation at Google's answer, and ends it only once told to fail it."""
+    buf, nav_id = b"", None
+    while True:
+        while b"\x00" not in buf:
+            chunk = os.read(cmd_r, 65536)
+            if not chunk:
+                return
+            buf += chunk
+        line, buf = buf.split(b"\x00", 1)
+        msg = json.loads(line)
+        seen.append(msg)
+        if msg["method"] == "Page.navigate":
+            nav_id = msg["id"]
+            reply(rep_w, {"method": "Fetch.requestPaused", "sessionId": "S1", "params": {
+                "requestId": "R1", "responseStatusCode": status,
+                "responseHeaders": [{"name": "Location", "value": location}] if location else []}})
+            continue
+        reply(rep_w, {"id": msg["id"], "result": {"Target.createTarget": {"targetId": "T1"},
+                                                  "Target.attachToTarget": {"sessionId": "S1"}}
+                                                 .get(msg["method"], {})})
+        if msg["method"] == "Fetch.failRequest":
+            reply(rep_w, {"id": nav_id, "result": {"frameId": "F1", "errorText": "net::ERR_ABORTED"}})
+
+
+cmd_r, cmd_w = os.pipe()
+rep_r, rep_w = os.pipe()
+seen = []
+t = threading.Thread(target=clicking_browser, daemon=True,
+                     args=(cmd_r, rep_w, 302, "https://example.org/real", seen))
+t.start()
+try:
+    val = C._cdp_click(C._Cdp(cmd_w, rep_r), "https://www.google.com/goto?url=T", "")
+except Exception as e:
+    val = e
+os.close(cmd_w)
+t.join(5)
+for fd in (cmd_r, rep_r, rep_w):
+    os.close(fd)
+nav = next((m["params"] for m in seen if m["method"] == "Page.navigate"), {})
+check("click: Google's redirect is read, and the request cancelled there, so the site is not contacted",
+      val == (302, "https://example.org/real")
+      and any(m["method"] == "Fetch.failRequest" and m["params"]["errorReason"] == "Aborted" for m in seen)
+      and nav.get("referrer") == "https://www.google.com/" and nav.get("transitionType") == "link")
+
+LINK = "https://www.google.com/goto?url=CAESZwHEIkXX&gsessionid=x"
+PACING = os.path.join(STATE, "google-pacing.json")
+clicks = []
+
+
+def google_answers(status, location):
+    def run(url, work):
+        clicks.append((url, work))
+        return status, location
+    C._run_cdp = run
+
+
+def open_link():
+    try:
+        return C.open_google_link(LINK)
+    except Exception as e:
+        return e
+
+
+def pacing(reset=False):
+    if reset:
+        with open(PACING, "w") as fh:
+            json.dump({}, fh)
+    with open(PACING) as fh:
+        return json.load(fh)
+
+
+pacing(reset=True)
+google_answers(302, "https://example.org/real")
+val = open_link()
+check("google link: the address Google redirects to, asked as one click that takes Google's turn",
+      val == "https://example.org/real" and clicks == [(LINK, C._cdp_click)]
+      and pacing().get("last", 0) > time.time() - 5)
+google_answers(200, "")
+val = open_link()
+check("google link: Google's 'checking your request' page counts as its bot check, and pauses Google",
+      isinstance(val, C.common.SearchBlocked) and "bot check" in str(val)
+      and pacing().get("until", 0) - time.time() > 1700)
+n = len(clicks)
+val = open_link()
+check("google link: nothing is opened while Google is paused",
+      isinstance(val, C.common.SearchBlocked) and len(clicks) == n)
+pacing(reset=True)
+google_answers(302, "https://www.google.com/sorry/index?continue=x")
+val = open_link()
+check("google link: a redirect to Google's CAPTCHA pauses Google too",
+      isinstance(val, C.common.SearchBlocked) and pacing().get("until", 0) > time.time())
+pacing(reset=True)
+google_answers(404, "")
+val = open_link()
+check("google link: any other answer is reported, without pausing Google",
+      isinstance(val, C.SearchUnavailable) and not isinstance(val, C.common.SearchBlocked)
+      and "expired" in str(val) and not pacing().get("until"))
+
+
+def fetch(url):
+    r = L.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                  "params": {"name": "web_fetch", "arguments": {"url": url}}})["result"]
+    return r["isError"], r["content"][0]["text"]
+
+
+google_answers(302, "https://example.org/real")
+L._check_public = lambda url: None
+L._probe = lambda url: (200, {"content-type": "text/html"})
+L._run_lynx = lambda url, include_links=True, follow=True, headers=False: f"The page at {url}."
+n = len(clicks)
+os.environ["SEARCH_BACKENDS"] = "ddg,bing"
+err, text = fetch(LINK)
+check("web_fetch: a Google link is fetched as any address when SEARCH_BACKENDS does not name google",
+      not err and len(clicks) == n and text.startswith("The page at https://www.google.com/goto"))
+os.environ["SEARCH_BACKENDS"] = "bing,google"
+err, text = fetch(LINK)
+check("web_fetch: a Google result link is opened as one click, then the page behind it read with lynx",
+      not err and text.startswith("(Google's link leads to https://example.org/real)")
+      and "The page at https://example.org/real." in text)
+n = len(clicks)
+err, text = fetch("https://example.com/x")
+check("web_fetch: any other address opens no browser",
+      not err and len(clicks) == n and "The page at https://example.com/x." in text)
 
 C.CHROMIUM = ""
 err, text = call("google")
