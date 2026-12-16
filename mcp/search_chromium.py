@@ -1,0 +1,460 @@
+"""Google and Bing for the lynx search server, rendered by a headless Chromium.
+
+Their result pages need JavaScript, which lynx lacks, so for these two engines
+only, Chromium renders the page and the results are read from its HTML;
+web_fetch stays with lynx. Reading these pages breaks both engines' terms, so
+they are used only when SEARCH_BACKENDS names them.
+
+The page is rendered over Chromium's DevTools pipe (CDP), set up to look like
+a user's browser: its own User-Agent with HeadlessChrome replaced by Chrome,
+client hints agreeing with it, a 1920x1080 screen, navigator.webdriver false
+(a debugger's presence alone flips it true; --disable-blink-features=
+AutomationControlled is what turns it off), and real-time waits instead of
+--virtual-time-budget. Measured 2026-12-14 on snap Chromium 159, every one of
+these reads as a user's browser would, except window.outerWidth/outerHeight,
+which stay 0x0 in headless however it is configured (neither the metrics
+override, --window-size nor Browser.setWindowBounds changes them), and the
+WebGL renderer, which honestly says SwiftShader — the real GPU belongs to the
+model server. If the pipe run fails for any reason, the page is rendered the
+old --dump-dom way instead: faster to start, more detectable, and the log says
+which ran.
+
+Tried with plain --dump-dom on 2026-12-13: Google answered the first search
+with a CAPTCHA, and Bing with query-unrelated results — headless Chromium was
+detectable. Over the pipe, Bing answered a live search on 2026-12-14 with 10
+on-topic results in 2.3 s; Google was not retested that day, its bot check
+still being active.
+
+Knobs (all optional):
+  CHROMIUM_BIN       the browser (default: chromium, chromium-browser or
+                     google-chrome on PATH)
+  CHROMIUM_PROFILE   its own profile, never yours (default:
+                     ~/snap/chromium/common/local-claude-search for the snap,
+                     else ~/.local-claude/chromium-search)
+  CHROMIUM_TIMEOUT   seconds per page, per run (the pipe run, then the
+                     --dump-dom fallback), default 40
+  GOOGLE_MIN_INTERVAL, GOOGLE_JITTER, GOOGLE_COOLDOWN, GOOGLE_MAX_COOLDOWN and
+  the same BING_ ones: as the DDG_ ones; default 15 s between searches, and a
+  30 min pause after a CAPTCHA, doubling up to 2 h
+"""
+import base64
+import fcntl
+import json
+import os
+import re
+import select
+import shutil
+import signal
+import subprocess
+import time
+import urllib.parse
+from contextlib import contextmanager
+from html import unescape
+from urllib.parse import parse_qs, urlparse
+
+import search_common as common
+from search_common import MAX_RESULTS, DuckDuckGoPacing, SearchSetupError, SearchUnavailable
+
+CHROMIUM = os.environ.get("CHROMIUM_BIN") or next(filter(None, map(
+    shutil.which, ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable"))), "")
+CHROMIUM_TIMEOUT = int(os.environ.get("CHROMIUM_TIMEOUT", "40"))
+
+
+def _chromium_profile() -> str:
+    """Its own profile, never your browser's. A snap cannot use hidden folders in
+    your home, so the snap's lives in the snap's own folder."""
+    if os.environ.get("CHROMIUM_PROFILE"):
+        return os.environ["CHROMIUM_PROFILE"]
+    if CHROMIUM.startswith("/snap/"):
+        return os.path.expanduser("~/snap/chromium/common/local-claude-search")
+    return os.path.join(common._state_dir(), "chromium-search")
+
+
+@contextmanager
+def _profile_lock():
+    """A profile serves one browser at a time.
+
+    The lock's fd is moved up out of 3 and 4: Chromium's DevTools pipe is
+    hardcoded to exactly those two fds, and a lock sitting on one of them
+    would be clobbered by the pipe, dropping its flock unnoticed.
+    """
+    low = os.open(os.path.join(common._state_dir(), "chromium.lock"),
+                  os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        high = fcntl.fcntl(low, fcntl.F_DUPFD, 100)
+    finally:
+        os.close(low)
+    try:
+        fcntl.flock(high, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(high)
+
+
+def _spawn(cmd: list, timeout: int) -> bytes:
+    """Run one chromium command to completion, killing its whole process group on timeout."""
+    with _profile_lock():
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            return p.communicate(timeout=timeout)[0]
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)  # its helper processes too
+            p.wait()
+            raise RuntimeError(f"Chromium timed out after {timeout}s")
+
+
+_USER_AGENT = None  # probed on first use, then kept for this server process
+
+
+def _user_agent() -> str:
+    """The browser's own User-Agent with HeadlessChrome replaced by Chrome, or "" if it cannot be told.
+
+    Headless mode names itself HeadlessChrome in every request, the loudest way an
+    engine can tell it from a user's browser. The rest of the string (distribution,
+    build number) is what this very browser reports headed, read once per server
+    process from a data: URL — nothing hard-coded, nothing sent anywhere. A failed
+    probe means no override: searches then look as they did before, and it says so.
+    """
+    global _USER_AGENT
+    if _USER_AGENT is None:
+        _USER_AGENT = ""
+        try:
+            out = _spawn([CHROMIUM, "--headless", "--no-first-run", "--no-default-browser-check",
+                          f"--user-data-dir={_chromium_profile()}", "--virtual-time-budget=1000",
+                          "--dump-dom", "data:text/html,<script>document.title=navigator.userAgent"
+                          "</script>"], 30)
+            m = re.search(rb"<title>([^<]+)</title>", out)
+            if m:
+                _USER_AGENT = m.group(1).decode("utf-8", "replace").replace("HeadlessChrome", "Chrome")
+        except (OSError, RuntimeError) as e:
+            common.log(f"could not probe the browser's User-Agent ({e}); searches will not "
+                       "override HeadlessChrome and are more detectable")
+    return _USER_AGENT
+
+
+def _command(url: str) -> list:
+    """One page's chromium command, for the --dump-dom fallback.
+
+    Changes from a plain headless run, all towards looking like a user's
+    browser — the first run without them (2026-12-13) met a CAPTCHA at Google
+    and query-unrelated results at Bing:
+      --user-agent  replaces HeadlessChrome with Chrome (see _user_agent);
+      --enable-unsafe-swiftshader  gives WebGL, which --disable-gpu took away
+    (on the CPU, so it never fights the model server for the GPU);
+      --disable-blink-features=AutomationControlled  keeps navigator.webdriver
+    false, as in the pipe run.
+    No --window-size: it makes the window bigger than the 800x600 screen headless
+    reports, a geometry no real browser has; no --lang: the default Accept-Language
+    is already en-US. The page still waits in virtual time and keeps headless's
+    800x600 screen — both are tells the pipe run does not have; this path exists
+    for when the pipe does not work, not for looking like a user.
+    """
+    cmd = [CHROMIUM, "--headless", "--no-first-run", "--no-default-browser-check",
+           f"--user-data-dir={_chromium_profile()}", "--virtual-time-budget=5000",
+           "--enable-unsafe-swiftshader", "--disable-blink-features=AutomationControlled",
+           "--dump-dom"]
+    ua = _user_agent()
+    if ua:
+        cmd.append(f"--user-agent={ua}")
+    cmd.append(url)
+    return cmd
+
+
+def _run_chromium(url: str) -> str:
+    """The page's HTML once its scripts have run.
+
+    Over the DevTools pipe first; any failure of that transport (a browser that
+    will not serve the pipe, a stall, fds 3 and 4 in use) falls back to the
+    plain --dump-dom run. Only transport failures fall back: a page that loads
+    and shows a CAPTCHA is an engine outcome, and is reported as one.
+    """
+    try:
+        return _run_cdp(url)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+        common.log(f"the DevTools pipe run failed ({e}); rendering with --dump-dom instead, "
+                   "which is more detectable")
+    return _spawn(_command(url), CHROMIUM_TIMEOUT).decode("utf-8", errors="replace")
+
+
+class _Cdp:
+    """A Chromium DevTools pipe session: NUL-terminated JSON both ways, replies
+    matched to requests by id, events skipped.
+
+    Bare --remote-debugging-pipe is ASCIIZ mode (Chromium's
+    devtools_pipe_handler.cc): every message is JSON bytes ending in NUL.
+    Newline-terminated JSON is silently buffered forever.
+    """
+
+    def __init__(self, cmd_fd: int, rep_fd: int):
+        self.cmd_fd, self.rep_fd = cmd_fd, rep_fd
+        self.buf = b""
+        self.next_id = 0
+
+    def send(self, method: str, params: dict = None, session: str = None,
+             timeout: float = 10.0) -> dict:
+        """One request, waited for. Raises RuntimeError on an error reply, EOF
+        or a deadline: every failure here means the run falls back."""
+        self.next_id += 1
+        msg = {"id": self.next_id, "method": method, "params": params or {}}
+        if session:
+            msg["sessionId"] = session
+        os.write(self.cmd_fd, json.dumps(msg).encode() + b"\x00")
+        reply = self.recv(self.next_id, timeout)
+        if "error" in reply:
+            err = reply["error"]
+            raise RuntimeError(f"{method} failed: {err.get('message', err)}")
+        return reply.get("result", {})
+
+    def recv(self, want_id: int, timeout: float = 10.0) -> dict:
+        deadline = time.time() + timeout
+        while True:
+            left = deadline - time.time()
+            if left <= 0:
+                raise RuntimeError(f"no DevTools reply within {timeout:g}s")
+            line = self._line(left)
+            try:
+                msg = json.loads(line)
+            except ValueError as e:
+                raise RuntimeError(f"malformed DevTools message ({e})") from e
+            if msg.get("id") == want_id:  # anything else is an event: skip it
+                return msg
+
+    def _line(self, timeout: float) -> bytes:
+        deadline = time.time() + timeout
+        while b"\x00" not in self.buf:
+            left = deadline - time.time()
+            if left <= 0:
+                raise RuntimeError(f"no DevTools reply within {timeout:g}s")
+            if select.select([self.rep_fd], [], [], left)[0]:
+                chunk = os.read(self.rep_fd, 65536)
+                if not chunk:
+                    raise RuntimeError("the browser closed its DevTools pipe")
+                self.buf += chunk
+        line, self.buf = self.buf.split(b"\x00", 1)
+        return line
+
+
+def _cdp_spawn():
+    """Start Chromium with its DevTools pipe on the fds it hardcodes: commands
+    in on 3, replies out on 4. Returns (proc, cmd_fd, rep_fd).
+
+    The child's ends are dup2'd straight onto 3 and 4, and only then are the
+    originals closed. An earlier version parked them in temps first and closed
+    a temp that had landed on 4 after the dup2, closing the reply pipe it had
+    just placed; pass_fds then named a closed fd.
+    """
+    for fd in (3, 4):
+        try:
+            os.fstat(fd)
+        except OSError:
+            continue  # closed: the pipe can take it
+        raise RuntimeError(f"fd {fd} is already open; Chromium's DevTools pipe needs it")
+    r_cmd, w_cmd = os.pipe()
+    r_rep, w_rep = os.pipe()
+    cmd_fd = os.dup(w_cmd)  # the parent's ends, kept at high fds
+    rep_fd = os.dup(r_rep)
+    os.close(w_cmd)
+    os.close(r_rep)
+    os.dup2(r_cmd, 3)
+    os.dup2(w_rep, 4)
+    for fd in (r_cmd, w_rep):
+        if fd not in (3, 4):
+            os.close(fd)
+    cmd = [CHROMIUM, "--headless", "--no-first-run", "--no-default-browser-check",
+           f"--user-data-dir={_chromium_profile()}", "--enable-unsafe-swiftshader",
+           # without it navigator.webdriver is true the moment a debugger
+           # attaches; a user's browser reports false
+           "--disable-blink-features=AutomationControlled",
+           "--remote-debugging-pipe"]
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True,
+                         pass_fds=(3, 4))
+    for fd in (3, 4):  # the child holds its own references now
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    return p, cmd_fd, rep_fd
+
+
+def _ua_metadata(ua: str) -> dict:
+    """Client-hint metadata agreeing with the overridden User-Agent, the way a
+    real browser's two do. The version comes from the browser's own UA; the
+    brand list is what Google Chrome sends. Architecture is guessed from the
+    UA's tokens, which is all there is to go on (Apple Silicon Macs still say
+    Intel in theirs); on this kind of machine it reads x86 either way."""
+    m = re.search(r"Chrome/(\d+(?:\.\d+){0,3})", ua)
+    full = m.group(1) if m else ""
+    major = full.split(".")[0] if full else "0"
+    if "Windows" in ua:
+        platform = "Windows"
+    elif "Macintosh" in ua:
+        platform = "macOS"
+    elif "Android" in ua:
+        platform = "Android"
+    elif "CrOS" in ua:
+        platform = "Chrome OS"
+    else:
+        platform = "Linux"
+    return {"brands": [{"brand": "Google Chrome", "version": major},
+                       {"brand": "Chromium", "version": major},
+                       {"brand": "Not/A)Brand", "version": "8"}],
+            "fullVersion": full or "0.0.0.0",
+            "platform": platform, "platformVersion": "",
+            "mobile": "Mobile" in ua or platform == "Android",
+            # userAgentMetadata.architecture is mandatory: Chrome 159 refuses
+            # the whole override without it
+            "architecture": "x86" if re.search(r"(x86_64|x64|Win64|WOW64|Intel|i[3-6]86)", ua)
+            else "arm",
+            "bitness": "32" if re.search(r"(i[3-6]86|Win32|WOW64)", ua) else "64",
+            "model": "", "wow64": "WOW64" in ua}
+
+
+def _cdp_page(cdp: "_Cdp", url: str, ua: str) -> str:
+    """One page through the pipe: override what gives the browser away,
+    navigate, wait in real time, read the DOM back. Every step is bounded by
+    the run's deadline; a stall raises and the caller falls back."""
+    deadline = time.time() + CHROMIUM_TIMEOUT
+
+    def left():
+        return max(0.5, deadline - time.time())
+
+    target = cdp.send("Target.createTarget", {"url": "about:blank"}, timeout=left())
+    attached = cdp.send("Target.attachToTarget", {"targetId": target.get("targetId", ""),
+                                                  "flatten": True}, timeout=left())
+    s = attached.get("sessionId", "")
+    if not s:
+        raise RuntimeError("attaching to the page failed")
+    cdp.send("Page.enable", session=s, timeout=left())
+    cdp.send("Runtime.enable", session=s, timeout=left())
+    if ua:
+        # the User-Agent alone is not enough: client hints still name the real
+        # build, and the two disagreeing is itself a tell
+        cdp.send("Network.setUserAgentOverride",
+                 {"userAgent": ua, "acceptLanguage": "en-US,en",
+                  "userAgentMetadata": _ua_metadata(ua)}, session=s, timeout=left())
+    cdp.send("Emulation.setDeviceMetricsOverride",
+             {"width": 1920, "height": 1080, "deviceScaleFactor": 1, "mobile": False,
+              # screenWidth/Height, not just width/height: without them the page
+              # still sees headless's 800x600 screen
+              "screenWidth": 1920, "screenHeight": 1080}, session=s, timeout=left())
+    cdp.send("Page.navigate", {"url": url}, session=s, timeout=left())
+    for _ in range(40):  # readyState, in real time: virtual time is a tell
+        state = cdp.send("Runtime.evaluate",
+                         {"expression": "document.readyState", "returnByValue": True},
+                         session=s, timeout=left())
+        if state.get("result", {}).get("value") == "complete":
+            break
+        time.sleep(0.25)
+    time.sleep(0.7)  # let late scripts settle
+    dom = cdp.send("Runtime.evaluate",
+                   {"expression": "document.documentElement.outerHTML", "returnByValue": True},
+                   session=s, timeout=left())
+    return dom.get("result", {}).get("value") or ""
+
+
+def _run_cdp(url: str) -> str:
+    """The page over the DevTools pipe; raises on any transport-level failure."""
+    ua = _user_agent()  # before the lock: the probe spawns its own browser
+    with _profile_lock():
+        proc, cmd_fd, rep_fd = _cdp_spawn()
+        try:
+            return _cdp_page(_Cdp(cmd_fd, rep_fd), url, ua)
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)  # its helper processes too
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            for fd in (cmd_fd, rep_fd):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+
+def _text(html: str) -> str:
+    return " ".join(unescape(re.sub(r"<[^>]+>", " ", html)).split())
+
+
+def _google_url(u: str) -> str:
+    """A result's real URL; links within Google itself (related searches) give ""."""
+    p = urlparse(u)
+    if p.hostname in ("www.google.com", "google.com"):
+        return parse_qs(p.query).get("q", [""])[0] if p.path == "/url" else ""
+    return u
+
+
+def _bing_url(u: str) -> str:
+    """Bing wraps results in bing.com/ck/a?...&u=a1<the URL in base64>."""
+    p = urlparse(u)
+    if (p.hostname or "").endswith("bing.com"):
+        code = parse_qs(p.query).get("u", [""])[0][2:]  # after "a1"
+        try:
+            return base64.urlsafe_b64decode(code + "=" * (-len(code) % 4)).decode()
+        except ValueError:  # not that wrapper: a link within Bing
+            return ""
+    return u
+
+
+class ChromiumEngine(DuckDuckGoPacing):
+    """Google or Bing: paced like DuckDuckGo, with a pacing file of its own."""
+    DEFAULTS = (15.0, 1800.0, 7200.0)  # guesses, not measured: these engines forgive less
+    MARKERS = {"blocked": ("unusual traffic", "/sorry/", "captcha"),
+               "empty": ("did not match any documents", "there are no results for")}
+
+    def __init__(self, name, label, url, result, unwrap):
+        self.NAME, self.LABEL, self.ENV, self.STATE_FILE = name, label, name.upper(), f"{name}-pacing.json"
+        self.url, self.result, self.unwrap = url, re.compile(result, re.S), unwrap
+        super().__init__()
+
+    def _open_it(self) -> str:
+        return f"`{CHROMIUM} --user-data-dir={_chromium_profile()} {self.url.split('/search')[0]}`"
+
+    def _refusing(self, seconds: float) -> str:
+        return (f"{self.LABEL} is refusing automated searches from this machine for now (it "
+                "answered with a CAPTCHA; not a configuration problem). No search is sent to it "
+                f"for {max(1, round(seconds / 60))} min, because searching during the block "
+                f"prolongs it. The user can solve the CAPTCHA in the search browser: {self._open_it()}.")
+
+    def search(self, query: str, k: int = MAX_RESULTS):
+        self._turn()
+        html = _run_chromium(self.url.format(q=urllib.parse.quote_plus(query)))
+        hits = list(self.result.finditer(html))
+        results = []
+        for m, nxt in zip(hits, hits[1:] + [None]):  # the snippet: the text up to the next result
+            url = self.unwrap(unescape(m.group(1)))
+            if url.startswith(("http://", "https://")):
+                tail = html[m.end():nxt.start() if nxt else m.end() + 2000]
+                results.append({"title": _text(m.group(2)), "url": url, "snippet": _text(tail)[:300]})
+        low = html.lower()
+        if not results and "consent.google.com" in low:
+            raise SearchSetupError(f"{self.LABEL} shows its cookie consent page. The user has to "
+                                   f"accept it once in the search browser: {self._open_it()}. "
+                                   "This is a setup step: tell the user.")
+        self._record_outcome(not results and any(w in low for w in self.MARKERS["blocked"]),
+                             bool(results))
+        if not results and not any(w in low for w in self.MARKERS["empty"]):
+            raise SearchUnavailable(f"{self.LABEL} answered with a page this server found no "
+                                    "results in; its layout may have changed.")
+        return results[:k]
+
+
+GOOGLE = ChromiumEngine("google", "Google", "https://www.google.com/search?hl=en&q={q}",
+                        r'<a\b[^>]*?\shref="([^"]+)"[^>]*>(?:(?!</a>).)*?<h3\b[^>]*>(.*?)</h3>', _google_url)
+BING = ChromiumEngine("bing", "Bing", "https://www.bing.com/search?setlang=en&q={q}",
+                      r'<li class="b_algo\b(?:(?!</li>).)*?<h2\b[^>]*>\s*<a\b[^>]*?\shref="([^"]+)"[^>]*>(.*?)</a>',
+                      _bing_url)
+
+
+def _lacks():
+    return None if CHROMIUM else "a Chromium browser (chromium on PATH, or CHROMIUM_BIN)"
+
+
+# A server adds these to its own engines; see search_common.run_search for the format.
+BACKENDS = {"google": ("Google", _lacks, GOOGLE.search),
+            "bing":   ("Bing", _lacks, BING.search)}

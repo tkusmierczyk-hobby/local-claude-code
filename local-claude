@@ -914,10 +914,14 @@ if [[ "${1:-}" == "status" ]]; then
   elif [[ ! -f "$SEARCH_MCP" ]]; then echo "search:   off (no $SEARCH_MCP: run ./install.sh)"
   else
     backend="$(search_backend)"
-    engines="" backends="${SEARCH_BACKENDS:-ddg,searxng,brave}"
+    engines="" backends="${SEARCH_BACKENDS:-ddg,searxng,brave}" chromium=""
+    for c in ${CHROMIUM_BIN:-} chromium chromium-browser google-chrome google-chrome-stable; do
+      command -v "$c" >/dev/null 2>&1 && { chromium=1; break; }
+    done
     for b in ${backends//,/ }; do
       b="${b,,}"
       if [[ "$b" == ddg ]]; then engines+=", then DuckDuckGo"
+      elif [[ "$b" =~ ^(google|bing)$ && "$backend" == lynx && -n "$chromium" ]]; then engines+=", then ${b^} (through Chromium)"
       elif [[ "$b" == searxng && -n "${SEARXNG_URL:-}" ]]; then engines+=", then SearXNG"
       elif [[ "$b" == brave && -s "$BRAVE_KEY_FILE" ]]; then engines+=", then Brave Search API (key in $BRAVE_KEY_FILE)"
       elif [[ -n "${SEARCH_BACKENDS:-}" ]]; then engines+=", then $b (not set up!)"; fi
@@ -997,7 +1001,14 @@ if [[ "${LOCAL_SEARCH:-1}" != "0" ]]; then
       ddg) ;;
       brave) [[ -s "$BRAVE_KEY_FILE" ]] || { echo "[local-claude] SEARCH_BACKENDS names brave, which needs an API key in $BRAVE_KEY_FILE" >&2; exit 1; } ;;
       searxng) [[ -n "${SEARXNG_URL:-}" ]] || { echo "[local-claude] SEARCH_BACKENDS names searxng, which needs SEARXNG_URL" >&2; exit 1; } ;;
-      *) echo "[local-claude] SEARCH_BACKENDS takes ddg, searxng and brave (got: $b)" >&2; exit 1 ;;
+      google|bing)
+        [[ "$(search_backend)" == lynx ]] || { echo "[local-claude] SEARCH_BACKENDS names $b, which only the lynx search server serves (set LOCAL_SEARCH_BACKEND=lynx)" >&2; exit 1; }
+        have=0
+        for c in ${CHROMIUM_BIN:-} chromium chromium-browser google-chrome google-chrome-stable; do
+          command -v "$c" >/dev/null 2>&1 && { have=1; break; }
+        done
+        [[ "$have" == 1 ]] || { echo "[local-claude] SEARCH_BACKENDS names $b, which needs a Chromium browser on PATH (or CHROMIUM_BIN)" >&2; exit 1; } ;;
+      *) echo "[local-claude] SEARCH_BACKENDS takes ddg, searxng, brave, google and bing (got: $b)" >&2; exit 1 ;;
     esac
   done
   case "${LOCAL_SEARCH_BACKEND:-requests}" in

@@ -56,7 +56,7 @@ class SearchUnavailable(Exception):
 
 
 class SearchBlocked(SearchUnavailable):
-    """DuckDuckGo answered with its bot check instead of results."""
+    """An engine answered with its bot check instead of results."""
 
 
 class SearchSetupError(Exception):
@@ -80,15 +80,22 @@ class DuckDuckGoPacing:
     """When DuckDuckGo may be asked next, and how long it stays paused after a bot check.
 
     The servers differ in how they ask: each one's DuckDuckGo class calls
-    _turn() before a request and _record_outcome() after it.
+    _turn() before a request and _record_outcome() after it. Google and Bing
+    (search_chromium.py) reuse it with their own names, file and defaults.
     """
+    NAME, ENV, STATE_FILE = "duckduckgo", "DDG", "ddg-pacing.json"
+    DEFAULTS = (5.0, 300.0, 1800.0)  # seconds between searches, first pause, longest pause
 
     def __init__(self):
-        self.min_interval = _env_float("DDG_MIN_INTERVAL", 5.0)
-        self.jitter = max(0.0, _env_float("DDG_JITTER", 3.0))
-        self.base_cooldown = _env_float("DDG_COOLDOWN", 300.0)
-        self.max_cooldown = _env_float("DDG_MAX_COOLDOWN", 1800.0)
+        gap, cool, most = self.DEFAULTS
+        self.min_interval = _env_float(f"{self.ENV}_MIN_INTERVAL", gap)
+        self.jitter = max(0.0, _env_float(f"{self.ENV}_JITTER", 3.0))
+        self.base_cooldown = _env_float(f"{self.ENV}_COOLDOWN", cool)
+        self.max_cooldown = _env_float(f"{self.ENV}_MAX_COOLDOWN", most)
         self.own_state = {}  # stands in for the shared file when it can't be opened
+
+    def _refusing(self, seconds: float) -> str:
+        return _ddg_refusing(seconds)
 
     @contextmanager
     def _state(self):
@@ -98,7 +105,7 @@ class DuckDuckGoPacing:
         machine shares, so they share this too, through a file holding only times.
         """
         try:
-            fh = open(os.path.join(_state_dir(), "ddg-pacing.json"), "a+")
+            fh = open(os.path.join(_state_dir(), self.STATE_FILE), "a+")
         except OSError:  # no state folder: pace this process on its own
             yield self.own_state
             return
@@ -121,7 +128,7 @@ class DuckDuckGoPacing:
             now = time.time()
             left = st.get("until", 0) - now
             if 0 < left <= self.max_cooldown:  # bounded: a clock set back can't stall search
-                raise SearchBlocked(_ddg_refusing(left))
+                raise SearchBlocked(self._refusing(left))
             # One gate for every request: bursts are what trigger the bot check.
             # A fresh random gap each turn, so the requests don't land on a fixed beat.
             gap = self.min_interval + random.uniform(0.0, self.jitter)
@@ -144,9 +151,9 @@ class DuckDuckGoPacing:
         # Raised only once the state is written back: raised inside the `with`,
         # it skipped the write, so the pause was never recorded.
         if blocked:
-            log(f"duckduckgo served its bot check; pausing it for {cool:.0f}s "
+            log(f"{self.NAME} served its bot check; pausing it for {cool:.0f}s "
                 f"(block #{st['strikes']} in a row)")
-            raise SearchBlocked(_ddg_refusing(cool))
+            raise SearchBlocked(self._refusing(cool))
 
 
 # ---- Brave's key, engine order, cache and the engine chain ---------------------
@@ -223,7 +230,7 @@ def run_search(query: str, backends: dict, transport_errors: tuple):
         try:
             if name not in backends:
                 raise SearchSetupError(f"SEARCH_BACKENDS names '{name}', which is not a search "
-                                       "backend (use ddg, searxng or brave). This is a "
+                                       f"backend here (use {', '.join(backends)}). This is a "
                                        "configuration problem: tell the user.")
             label, lacks, fn = backends[name]
             missing = lacks()

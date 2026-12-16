@@ -15,6 +15,8 @@ Search backends (default: DuckDuckGo lite; configurable via env):
   searxng  your own SearXNG instance    needs SEARXNG_URL (json format enabled)
   brave    Brave Search API             needs an API key in
                                         ~/.local-claude/brave-search.key
+  google, bing  through a headless Chromium, only when named: see
+                search_chromium.py
 
 Other knobs (all optional):
   LYNX_BIN           path to the lynx binary (default: finds on PATH)
@@ -43,6 +45,7 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
+import search_chromium
 import search_common as common
 from search_common import (MAX_RESULTS, TEXT_TYPES, DuckDuckGoPacing, SearchSetupError, SearchUnavailable,
                            _brave_key, _brave_key_file, _check_public)
@@ -296,6 +299,7 @@ BACKENDS = {
                 searxng_search),
     "brave":   ("Brave Search", lambda: None if _brave_key() else f"an API key in {_brave_key_file()}",
                 brave_search),
+    **search_chromium.BACKENDS,  # google and bing
 }
 
 

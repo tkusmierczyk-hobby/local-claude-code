@@ -207,6 +207,7 @@ Engines are tried in order, `SEARCH_BACKENDS` (default `ddg,searxng,brave`):
 | DuckDuckGo | none | free | No API: the server reads its "lite" web page, best effort. Refuses bursts of searches — see [known issues](#known-issues) |
 | SearXNG | your own instance: set `SEARXNG_URL` and add `json` under `search.formats` in its `settings.yml` | free | A metasearch engine that queries Google, Bing and others for you. Its engines can be blocked too |
 | Brave Search API | an API key in `~/.local-claude/brave-search.key`, `chmod 600` | a card, and a monthly credit worth about 1,000 searches (October 2026) | Its own index, through an official API. A file rather than an environment variable, which every program you start, cloud sessions included, could read |
+| Google, Bing | the lynx server, a Chromium browser, and naming them, e.g. `SEARCH_BACKENDS=google,ddg` | free | Their result pages need JavaScript, so a headless Chromium renders those pages; `web_fetch` stays with lynx. Against their terms (below). At most one search per 15 s; a CAPTCHA pauses the engine for 30 min, and you can solve it in the search browser, whose command the error gives. Google may first show a cookie consent page to accept there once. Tried on 13 December 2026: Google answered the first search with a CAPTCHA, and Bing answered with results unrelated to the query |
 
 `local-claude status` shows the order the engines will be tried in.
 `SEARCH_BACKENDS=ddg local-claude` leaves the others out for one session;
@@ -217,8 +218,10 @@ more. Google's Custom Search JSON API is
 [closed to new customers and ends on 1 January 2027](https://developers.google.com/custom-search/v1/overview),
 and its whole-web search is for partners only. Microsoft
 [retired the Bing Search APIs in August 2025](https://learn.microsoft.com/en-us/lifecycle/announcements/bing-search-api-retirement);
-their replacement works only inside Azure's AI agents. Scraping either breaks
-their terms and runs into CAPTCHAs. For their results, use SearXNG.
+their replacement works only inside Azure's AI agents. Reading their result
+pages, as the Google and Bing rows above do, breaks their terms and runs into
+CAPTCHAs, so it happens only when you name them. SearXNG is the other way to
+their results.
 
 ### Two search servers
 

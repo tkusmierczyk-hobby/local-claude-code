@@ -30,6 +30,10 @@ export LOCAL_CLAUDE_STATE="$ROOT/state" MODELS_DIR="$ROOT/models" LLAMA_DIR="$RO
 export LOCAL_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
 export PATH="$ROOT/bin:$PATH"
 unset LOCAL_MODEL_FILE LOCAL_NCMOE LOCAL_UBATCH LOCAL_TEMPLATE LOCAL_DEVICE LOCAL_API_KEY LLAMA_API_KEY
+# and the launcher's own exports and the backend choices, in case the suite is
+# run from inside a local session or a shell that sets them
+unset LOCAL_SEARCH_BACKEND SEARCH_BACKENDS LOCAL_SEARCH_CONFIG LYNX_BIN CHROMIUM_BIN \
+      LOCAL_GUARD_APPROVED LOCAL_GUARD_LOG SEARCH_BRAVE_KEY_FILE ENABLE_TOOL_SEARCH
 
 # ---- stand-ins -----------------------------------------------------------------
 for tool in pgrep pkill; do
@@ -333,6 +337,22 @@ LOCAL_SEARCH=1 LOCAL_SEARCH_BACKEND=links "$HERE/local-claude" -p hi </dev/null 
 [ $? -ne 0 ] && [ ! -e "$S/llama.pid" ]
 check "search: an unknown LOCAL_SEARCH_BACKEND fails before the model loads" $?
 stop_server
+
+# google and bing: served by the lynx server through a Chromium browser
+printf '#!/bin/sh\nexit 0\n' > "$ROOT/bin/chromium"; chmod +x "$ROOT/bin/chromium"
+[[ "$(session_search LOCAL_SEARCH_BACKEND=lynx SEARCH_BACKENDS=google,bing)" == */search_server_lynx.py ]]
+check "search: google and bing pass with the lynx server and a Chromium browser" $?
+stop_server
+out=$(LOCAL_SEARCH=1 SEARCH_BACKENDS=google "$HERE/local-claude" -p hi </dev/null 2>&1)
+[ $? -ne 0 ] && [[ "$out" == *lynx* ]] && [ ! -e "$S/llama.pid" ]
+check "search: google with the requests server fails before the model loads, naming lynx" $?
+# the same check with no Chromium on PATH: $ROOT/bin minus the stand-in above
+# (on the reference machine /usr/bin and /bin hold no chromium)
+mkdir -p "$ROOT/nobin"; cp "$ROOT/bin/"* "$ROOT/nobin/"; rm -f "$ROOT/nobin/chromium"
+out=$(env PATH="$ROOT/nobin:/usr/bin:/bin" LOCAL_SEARCH=1 LOCAL_SEARCH_BACKEND=lynx \
+        SEARCH_BACKENDS=google "$HERE/local-claude" -p hi </dev/null 2>&1)
+[ $? -ne 0 ] && [[ "$out" == *Chromium* ]] && [ ! -e "$S/llama.pid" ]
+check "search: google with the lynx server but no Chromium fails before the model loads" $?
 
 # ---- GPU choice ----------------------------------------------------------------
 # device_for <--list-devices lines>... — the device the launcher picks

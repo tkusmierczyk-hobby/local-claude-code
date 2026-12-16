@@ -9,6 +9,7 @@ search engine is a stand-in.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -109,7 +110,8 @@ def search(mod, backends=None, key=False, searxng=False, **how):
         os.environ.pop("SEARXNG_URL", None)
     r = mod.handle({"jsonrpc": "2.0", "id": 9, "method": "tools/call",
                     "params": {"name": "web_search", "arguments": {"query": "q", "max_results": 2}}})["result"]
-    return r["isError"], list(asked), r["content"][0]["text"]
+    # Each server lists its own engines when told of an unknown one.
+    return r["isError"], list(asked), re.sub(r"\(use [^)]*\)", "(use ...)", r["content"][0]["text"])
 
 
 CHAIN = [  # (scenario, arguments, expected engines asked, an error?)
@@ -119,7 +121,7 @@ CHAIN = [  # (scenario, arguments, expected engines asked, an error?)
     ("SEARCH_BACKENDS=brave,ddg: Brave first", dict(backends="brave,ddg", key=True), ["brave"], False),
     ("SEARCH_BACKENDS names Brave without a key", dict(backends="brave"), [], True),
     ("SEARCH_BACKENDS names SearXNG without a URL", dict(backends="searxng"), [], True),
-    ("SEARCH_BACKENDS names an unknown engine", dict(backends="google"), [], True),
+    ("SEARCH_BACKENDS names an unknown engine", dict(backends="nosuch"), [], True),
     ("a rejected key stops the search", dict(backends="ddg,brave", key=True, ddg="refuse", brave="badkey"), ["ddg", "brave"], True),
     ("every engine refuses", dict(key=True, ddg="refuse", brave="refuse"), ["ddg", "brave"], True),
 ]
