@@ -52,6 +52,12 @@ PAGES = {
     "sorry": '<form action="/sorry/index">Our systems have detected unusual traffic</form>',
     "consent": '<form action="https://consent.google.com/save">Before you continue to Google</form>',
     "changed": "<html><body>Something new</body></html>",
+    # Google's results page as of 2026-12-16: results only behind opaque /goto
+    # links, and scripts that mention consent.google.com, /sorry/ and captcha
+    "goto": ('<a jsname="UWckNb" href="/goto?url=CAESZwHEIkXX&amp;gsessionid=x"><h3 class="LC20lb">'
+             'Sorting techniques</h3></a><cite>https://docs.python.org › howto</cite><script nonce="n">'
+             '["Personalization \\u0026 cookies","https://consent.google.com/d?continue=x"];'
+             'var hasCaptchaSupport=true;if(u.indexOf("/sorry/index")>-1){}</script>'),
 }
 opened = []  # the URL of each page Chromium was asked for
 
@@ -111,6 +117,14 @@ chromium("changed")
 err, text = call("google")
 check("google: a page with no results it can read is reported, not taken as no results",
       err and "found no results in" in text)
+chromium("goto")
+err, text = call("google")
+with open(os.path.join(STATE, "google-pacing.json")) as fh:
+    paused = json.load(fh).get("until", 0) > time.time()
+check("google: a results page whose scripts mention consent.google.com, /sorry/ and captcha is "
+      "taken for neither the consent page nor a CAPTCHA, and pauses nothing",
+      err and "found no results in" in text and "consent" not in text and "CAPTCHA" not in text
+      and not paused)
 
 # ---- the DevTools pipe run ---------------------------------------------------
 # A stand-in peer speaks the pipe's protocol — NUL-terminated JSON both ways —

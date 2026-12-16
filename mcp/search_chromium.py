@@ -516,8 +516,12 @@ class ChromiumEngine(DuckDuckGoPacing):
             if url.startswith(("http://", "https://")):
                 tail = html[m.end():nxt.start() if nxt else m.end() + 2000]
                 results.append({"title": _text(m.group(2)), "url": url, "snippet": _text(tail)[:300]})
-        low = html.lower()
-        if not results and "consent.google.com" in low:
+        # The markers are looked for in the page, not in its code: the scripts of
+        # every Google results page mention /sorry/ and captcha (seen 2026-12-16)
+        low = re.sub(r"<(script|style)\b.*?</\1>", " ", html, flags=re.S | re.I).lower()
+        # The consent page's own form, not any mention: every results page
+        # links consent.google.com from its menu
+        if not results and "consent.google.com/save" in low:
             raise SearchSetupError(f"{self.LABEL} shows its cookie consent page. The user has to "
                                    f"accept it once in the search browser: {self._open_it()}. "
                                    "This is a setup step: tell the user.")
