@@ -73,7 +73,7 @@ local-claude bench --tune         # sweep --n-cpu-moe and --ubatch-size, store b
 local-claude pull <repo> <file> [sha256]
 local-claude init                 # scaffold hooks + CLAUDE.md into another project
 local-claude attempts N "task"    # best-of-N, gated on .claude/verify.sh
-local-claude pin [off]            # keep the Claude Code version you checked
+local-claude pin [off|<binary>]   # keep the Claude Code version you checked
 ```
 
 ## Working modes

@@ -142,9 +142,22 @@ local-claude pin off                  # follow updates again
 
 The kept copy is in `~/.local/share/local-claude/claude-code`. It is a hard
 link, which takes no space while Claude Code's own copy exists, and ~300 MB once
-its updater has deleted that. `local-claude status` shows the pinned version and
-any newer one installed. Without `pin`, local sessions follow updates. What to
-check on a new version before pinning it is in
+its updater has deleted that. Only one version is kept: pinning another removes
+the previous copy. If the copy is gone anyway, sessions refuse to start and say
+how to fix it, rather than quietly running another version. `local-claude status`
+shows the pinned version and any newer one installed. Without `pin`, local
+sessions follow updates.
+
+`local-claude pin <binary>` pins a particular Claude Code instead of the one
+`claude` runs. To go back to an older version, pin it from the folder where
+Claude Code's native installer keeps recent versions, while it is still there:
+
+```bash
+ls ~/.local/share/claude/versions/
+local-claude pin ~/.local/share/claude/versions/2.1.346
+```
+
+What to check on a new version before pinning it is in
 [CONTRIBUTING.md](../CONTRIBUTING.md#after-a-claude-code-update).
 
 ## Checks on the model's work

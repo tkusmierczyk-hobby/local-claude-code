@@ -58,7 +58,10 @@ terms, including commercial ones.
 ## After a Claude Code update
 
 Claude Code is updated separately, and what keeps local sessions local rests on
-its own variables and settings, which can change. After an update:
+its own variables and settings, which can change. If you pinned a version
+(`local-claude pin`), local sessions keep running it, and so do these checks,
+since they start sessions through the launcher: run them on the new version with
+`LOCAL_CLAUDE_BIN=claude`, and pin it only once they pass. After an update:
 
 - Trace the connections a session makes: `strace -f -qq -e trace=connect` on an
   interactive and a print-mode (`-p`) session, each in a fresh
@@ -66,3 +69,7 @@ its own variables and settings, which can change. After an update:
   The only outside addresses should be the search engines, when used.
 - Run `./test/storage_test.sh` (it needs a running server): under
   `LOCAL_STORAGE=none`, nothing from the conversation may be left on disk.
+- Run `./test/safeguards_e2e_test.sh` (it needs a running server): the deny
+  rules, the sandbox and the egress guard rest on Claude Code's settings and
+  hooks, which can change too.
+- Then `local-claude pin`, to move local sessions to the new version.
