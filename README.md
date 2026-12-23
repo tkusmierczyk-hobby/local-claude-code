@@ -3,14 +3,11 @@
 Run Claude Code against a model on your own machine. Same CLI, same tools,
 permissions, hooks and subagents — but inference happens locally, and nothing
 contacts Anthropic at runtime. The only outside traffic is web search when the
-model uses it: queries go to the search engines you enable (DuckDuckGo, needing
-no setup, by default) and pages are fetched from the sites themselves — see
-[Web search](#web-search); `LOCAL_SEARCH=0` turns it off. What is kept, where,
-and how to keep nothing: [Privacy](#privacy).
+model uses it, and you can turn that off.
 
 The interesting part is what makes it usable: a 35-billion-parameter model on an
 8 GB graphics card, at a speed you can actually work with. That is not
-compression, it is placement — see [how it works](#how-it-works).
+compression, it is placement — see [Model and speed](#model-and-speed).
 
 ```
 claude  (Claude Code CLI)
@@ -20,6 +17,10 @@ llama-server  (llama.cpp — user-space, no root)
   ├─ GPU   attention · KV cache · router · shared experts
   └─ RAM   routed expert weights            --n-cpu-moe N
 ```
+
+This page gives the overview: how to start, the working modes, and what
+local-claude does in each area, with the settings you are most likely to change.
+Each area links to its own page with the details and every option.
 
 ## Requirements
 
@@ -31,17 +32,10 @@ llama-server  (llama.cpp — user-space, no root)
   sandbox around the model's shell commands; see
   [docs/SECURITY.md](docs/SECURITY.md#setting-up-the-sandbox). Without them
   sessions still run, unsandboxed, and say why
-- **RAM is the real constraint** — it decides which model you can run:
-
-| Usable RAM | What you can run | Download |
-|---|---|---|
-| 31 GB+ | Qwen4-35B-A3B, UD-Q4_K_XL | 24.7 GB, plus an 11.5 GB part read from disk |
-| 30 GB | Qwen3.6-35B-A3B, Q4_K_XL | 22.4 GB |
-| 24 GB | same model, Q3_K_XL | 16.9 GB |
-| 21 GB | Gemma-4-26B-A4B | 14.3 GB |
-| less | small models only — fine for testing the plumbing | 1.3 GB |
-
-`./install.sh` works this out for you and prints the right command.
+- **RAM decides which model you can run**: 31 GB or more for the default,
+  Qwen4-35B-A3B; smaller choices down to about 21 GB are in
+  [docs/MODELS.md](docs/MODELS.md). `./install.sh` works this out for you and
+  prints the right download command
 
 ## Quickstart
 
@@ -72,398 +66,201 @@ Nothing needs root, and [uninstalling](docs/INSTALL.md#uninstalling) is three
 ```bash
 local-claude                      # interactive REPL on the local model
 local-claude -p "prompt"          # print mode
-local-claude status               # what is loaded, how it is split, VRAM/RAM
+local-claude status               # what is loaded, how it is split, what is on
 local-claude models               # local models + download progress
 local-claude start / stop         # manage the server without launching Claude
 local-claude bench --tune         # sweep --n-cpu-moe and --ubatch-size, store both
 local-claude pull <repo> <file> [sha256]
 local-claude init                 # scaffold hooks + CLAUDE.md into another project
 local-claude attempts N "task"    # best-of-N, gated on .claude/verify.sh
-local-claude pin [off]            # keep the Claude Code version you checked (see below)
+local-claude pin [off]            # keep the Claude Code version you checked
 ```
 
-## Defaults
+## Working modes
 
-What a plain `local-claude` does, the options you are most likely to change
-first. The model, thinking, context, host and split apply when the server
-starts (`local-claude stop` first); the rest to each session. Every option:
-[docs/TUNING.md](docs/TUNING.md).
+Two choices decide how private a session is: what it keeps on your disk
+(`LOCAL_STORAGE`) and whether the model can reach the web (`LOCAL_SEARCH`).
+Everything else is the same in every mode: inference is local, nothing goes to
+Anthropic, and the safeguards are on.
 
-| Option | Default | What it does |
+| What a session keeps | Web search on (default) | No web access (`LOCAL_SEARCH=0`) |
 |---|---|---|
-| `LOCAL_STORAGE` | `separate` | Conversations (transcripts, prompt history, the model's memory notes) are kept in `~/.local-claude/claude`, apart from your cloud sessions in `~/.claude`. `none` keeps nothing. |
-| `LOCAL_SEARCH` | on | The model can search the web and read pages through a small server on your computer; searches go to DuckDuckGo. `0` leaves it with no web access. |
-| `--permission-mode` | manual | Claude Code asks you before it edits files or runs commands. Its auto mode needs Anthropic's servers, so it cannot work here. |
-| `LOCAL_MODEL_FILE` | the best model in `~/models` | Which model the server loads. A file name or path picks another. |
-| `LOCAL_THINKING` | on | The model reasons step by step before it answers: slower, but better answers. `0` turns it off. |
-| `LOCAL_GLOBAL_CLAUDE_MD` | off | Your global `~/.claude/CLAUDE.md`, written for the cloud model, is not loaded. Local sessions read `~/.local-claude/CLAUDE.md` instead, if it exists. |
-| `LOCAL_GUARD` | on | Checks each command and page fetch. It blocks cloud metadata addresses and Chinese services, and asks you before data is uploaded or a site outside a short list (package indexes, GitHub, Hugging Face) is contacted. |
-| `LOCAL_SANDBOX` | `auto` | Commands run walled off, able to write only in the project folder and to temporary files, if this system supports it. If not, each session start says why. |
-| `LOCAL_DENY_SECRETS` | on | The model cannot read or edit files with passwords and keys: `~/.ssh`, `~/.netrc`, access tokens, browser profiles. |
-| `LOCAL_SECRET_ENV` | off | Commands the model runs cannot use your SSH agent, or tokens kept in environment variables. |
-| `local-claude pin` | not pinned | Local sessions run the newest Claude Code installed. `local-claude pin` keeps a version you have checked, so an update cannot break them. |
-| `LOCAL_BACKGROUND_TRAFFIC`, `LOCAL_FEEDBACK`, `LOCAL_REMOTE` | off | Claude Code sends nothing to Anthropic: no usage statistics, error or feedback reports, update checks or session mirroring to claude.ai. |
-| `LOCAL_RULES` | on | Extra rules in the model's instructions: plan first, change little, test before claiming success. They make up for a smaller model's weak spots. |
-| `LOCAL_MCP` | off | The model gets only the web search tools, not other MCP servers you have set up: their descriptions would take up its limited context. |
-| `LOCAL_CTX` | 131k tokens on an 8 GB card | How much of the conversation the model sees at once. Claude Code summarises older parts before it runs out. |
-| `LOCAL_HOST` | `127.0.0.1` | Only programs on this computer can reach the model server, not other machines on the network. |
-| `LOCAL_NCMOE`, `LOCAL_UBATCH` | the values `bench --tune` measured | How much of the model sits on the graphics card, and how much of a prompt is read at once. Together they set the speed; before tuning, a slow but safe split is used. |
-| `ENABLE_TOOL_SEARCH` | off | Claude Code describes all tools to the model up front instead of letting it look them up. The look-up works only with Anthropic's servers and fails here with error 500. |
+| **History, apart from your cloud sessions** (default) | **Default:** `local-claude`. Transcripts, prompt history and memory in `~/.local-claude/claude`; queries go to search engines | **Offline:** `LOCAL_SEARCH=0 local-claude`. History is kept; the model knows only your files and what it learned in training |
+| **Nothing** (`LOCAL_STORAGE=none`) | **Nothing kept:** `LOCAL_STORAGE=none local-claude`. No transcript, prompt history or memory, and no server log for a server it starts; searches still go out | **Stealth:** nothing kept and nothing sent, see below |
+| **History, shared with your cloud sessions** (`LOCAL_STORAGE=shared`) | `LOCAL_STORAGE=shared local-claude`. History in `~/.claude`, where cloud sessions can resume it and read its memory | `LOCAL_STORAGE=shared LOCAL_SEARCH=0 local-claude` |
 
-## How it works
-
-A Mixture-of-Experts model stores far more than it reads. Qwen3.6-35B-A3B holds
-35B parameters but routes each token through only 8 of 256 experts per layer, so
-about 3B parameters are read per token. Generation speed is set by memory
-bandwidth, so that ratio is what makes a 35B model viable on consumer hardware at
-all.
-
-That leaves the question of which weights get the fast memory. The usual answer —
-"offload some layers to the CPU" — fills VRAM with expert weights that any given
-token has a ~3% chance of reading, while evicting attention and the KV cache,
-which are read *in full, every token*. Splitting by **tensor role** instead, via
-llama.cpp's `--n-cpu-moe`, keeps attention and KV on the GPU and streams the
-experts from RAM. Same VRAM, roughly 2.9× more useful bytes read from it per
-token.
-
-The full argument, with the arithmetic and where it turned out to be wrong, is in
-**[docs/MOE-OFFLOAD.md](docs/MOE-OFFLOAD.md)**.
-
-## Measured
-
-Reference machine: RTX 4060 Laptop (8 GB), i9-13900HX, 31 GB RAM,
-Qwen3.6-35B-A3B UD-Q4_K_XL at `--n-cpu-moe 34 --ubatch-size 2048 --ctx-size 131072`.
-
-| | CUDA build | Vulkan build |
-|---|---|---|
-| Agentic task end to end | **40 s** | 60 s |
-| Decode | **34.6 tok/s** | 28.7 tok/s |
-| Prefill, 14k-token prompt | **1143 tok/s** | 761 tok/s |
-| Context | 131,072 | 131,072 |
-| VRAM | 7744 MiB of 8188 | 7420 MiB |
-| API conformance | 7/7 | 7/7 |
-
-Both run the same model at the same split; the difference is the backend. CUDA is
-worth ~20% of decode and ~50% of prefill here, but it is a source build — see
-[docs/INSTALL.md](docs/INSTALL.md#platforms). Vulkan needs nothing installed and
-is what `install.sh` sets up by default.
-
-Re-tuned since, with one thread pinned per performance core and
-`--n-cpu-moe 37 --ubatch-size 4096`, the CUDA build decodes at ~38 tok/s, reads a
-65k-token prompt at ~1000 tok/s, and does the agentic task in about 30 s — see
-[docs/TUNING.md](docs/TUNING.md).
-
-**Qwen4-35B-A3B**, the default since December 2026, is a little slower here. On
-llama.cpp b13030 (CUDA) at `--n-cpu-moe 39 --ubatch-size 2048` it reads a
-9.5k-token prompt at ~870 tok/s and decodes at ~32 tok/s, against ~910 and ~39
-for Qwen3.6 on the same build (3 runs each). Its always-on-GPU parts need more
-VRAM, so fewer expert layers fit on the card. Details in
-[docs/MODELS.md](docs/MODELS.md#qwen4-35b-a3b).
-
-**Two flags did most of the work, and the famous one was not the bigger.**
-`--n-cpu-moe` is the strategy — without it, none of this runs at a usable speed.
-But `--ubatch-size` was worth **2.8× prefill** (232 → 648 tok/s) at no cost to
-decode: llama.cpp defaults it to 512, which assumes a GPU-resident model, but here
-each micro-batch of prompt copies the RAM-resident experts to the GPU once, so a
-larger one copies far less per token. `bench --tune` picks it together with the
-split.
-
-## Vision
-
-The recommended model is multimodal. Fetch the 0.9 GB projector and the launcher
-picks it up automatically — screenshots and image files then work in Claude Code:
+**Stealth: nothing kept, nothing sent.** For a session that leaves no trace and
+reaches nothing outside the machine without asking you:
 
 ```bash
-local-claude pull unsloth/Qwen4-35B-A3B-GGUF mmproj-BF16.gguf \
-  db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e
+local-claude stop        # only if no other session uses the server: a running server keeps its log setting
+LOCAL_STORAGE=none LOCAL_SEARCH=0 LOCAL_GUARD_ALLOW=none local-claude
 ```
 
-Details and the VRAM trade-off: [docs/MODELS.md](docs/MODELS.md#vision).
+`LOCAL_STORAGE=none` keeps no transcript, prompt history, memory or file
+snapshots, and a server the session starts keeps no log. `LOCAL_SEARCH=0` takes
+away the web tools, so no query or page request leaves, and Claude Code keeps no
+log of a search server. `LOCAL_GUARD_ALLOW=none` makes the egress guard ask
+before any command reaches any host, package indexes and GitHub included. What
+remains on disk is Claude Code's housekeeping file, which holds nothing of the
+conversation. Two limits remain: a command you approve can still use the
+network, and tools such as `pip` reach their own servers without naming them,
+so the guard does not see them; Claude Code asks before running any command it
+has not been allowed. What keeping nothing costs (no `/resume`, no `/rewind`,
+no memory between sessions) is in
+[docs/PRIVACY.md](docs/PRIVACY.md#what-keeping-nothing-costs).
 
-## Web search
+**Making a mode your default.** Settings are environment variables, so an alias
+or an `export` in `~/.bashrc` keeps a mode for good:
 
-The model gets two tools, `web_search` and `web_fetch`, from a small search
-server that runs on your machine. Claude Code's own web tools are switched off:
-its WebFetch asks Anthropic about every domain before fetching, and its
-WebSearch runs on Anthropic's servers, so against a local model it returns
-nothing.
+```bash
+alias lc-private='LOCAL_STORAGE=none local-claude'
+alias lc-stealth='LOCAL_STORAGE=none LOCAL_SEARCH=0 LOCAL_GUARD_ALLOW=none local-claude'
+export LOCAL_STORAGE=none     # or keep nothing in every session
+```
 
-**What leaves your machine:** each search goes to the engine that answers it,
-and each fetched page comes from its site. Nothing goes to Anthropic. What is
-logged, and how to log nothing: [Privacy](#privacy).
+Each mode combines with every other setting below, such as the search engines,
+the safeguards or the model.
 
-### Search engines
+## Changing a setting
 
-Engines are tried in order, `SEARCH_BACKENDS` (default `ddg,searxng,brave`):
+Every setting is an environment variable: put it in front of the command for
+one run, or export it to make it your default. Each takes effect at one of two
+moments. **Session** settings are read every time you run `local-claude`.
+**Server** settings are read only when the model server starts, and a running
+server is reused unchanged, so close the sessions using it and run
+`local-claude stop` first. Anything you set yourself (a Claude Code variable, a
+key in a `settings.json`, a `--settings`) wins over the launcher's default
+([how they combine](docs/CLAUDE-CODE.md#how-your-settings-combine-with-the-launchers)).
+`local-claude status` shows what the next session gets.
 
-- one you have not set up is skipped;
-- one that refuses for now (a bot check, a rate limit, an outage) passes the
-  query to the next;
-- one that is set up wrongly (a rejected key) stops the search with a message,
-  rather than the query silently going elsewhere.
+## What it does, area by area
 
-| Engine | Setup | Cost | Notes |
+Each area below says what local-claude does by default, lists the settings you
+are most likely to change and their alternatives, and links to the page with
+the details and every option. How the programs fit together is in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+### Privacy
+
+The conversation stays on the machine, and nothing goes to Anthropic at
+runtime: the launcher switches off Claude Code's usage statistics, error and
+feedback reports, update checks and mirroring to claude.ai. Local sessions keep
+their history in `~/.local-claude/claude`, which your cloud sessions never read,
+and the launcher's own logs hold no prompts. What leaves the machine is web
+search, downloads you start, and what commands you approve reach.
+
+| Setting | Default | Other choices | When |
 |---|---|---|---|
-| DuckDuckGo | none | free | No API: the server reads its "lite" web page, best effort. Refuses bursts of searches — see [known issues](#known-issues) |
-| SearXNG | your own instance: set `SEARXNG_URL` and add `json` under `search.formats` in its `settings.yml` | free | A metasearch engine that queries Google, Bing and others for you. Its engines can be blocked too |
-| Brave Search API | an API key in `~/.local-claude/brave-search.key`, `chmod 600` | a card, and a monthly credit worth about 1,000 searches (October 2026) | Its own index, through an official API. A file rather than an environment variable, which every program you start, cloud sessions included, could read |
-| Google, Bing | the lynx server, a Chromium browser, and naming them, e.g. `SEARCH_BACKENDS=google,ddg` | free | Their result pages need JavaScript, so a headless Chromium, driven over its DevTools pipe to look like a user's browser, renders those pages; `web_fetch` stays with lynx. Against their terms (below). At most one search per 15 s; a CAPTCHA pauses the engine for 30 min, and you can solve it in the search browser, whose command the error gives. Google may first show a cookie consent page to accept there once. Tried live: a plain headless run met a CAPTCHA at Google and query-unrelated results at Bing (13 December 2026); over the pipe, Bing answered on-topic searches (14 December 2026). Google was not retried — its block has persisted |
+| `LOCAL_STORAGE` | `separate`: history kept apart | `none`: nothing of the conversation kept. `shared`: `~/.claude`, visible to cloud sessions | session |
+| `LOCAL_SERVER_LOG` | kept, with timings only | `0`: no server log (the default under `LOCAL_STORAGE=none`) | server |
+| `LOCAL_BACKGROUND_TRAFFIC`, `LOCAL_FEEDBACK`, `LOCAL_REMOTE` | off | `1` turns that part of Claude Code's traffic to Anthropic back on | session |
 
-`local-claude status` shows the order the engines will be tried in.
-`SEARCH_BACKENDS=ddg local-claude` leaves the others out for one session;
-`LOCAL_SEARCH=0` removes web access altogether.
+Every file a session writes, every connection it makes, and what keeping
+nothing costs: [docs/PRIVACY.md](docs/PRIVACY.md).
 
-**Why not Google or Bing directly?** Neither offers a usable search API any
-more. Google's Custom Search JSON API is
-[closed to new customers and ends on 1 January 2027](https://developers.google.com/custom-search/v1/overview),
-and its whole-web search is for partners only. Microsoft
-[retired the Bing Search APIs in August 2025](https://learn.microsoft.com/en-us/lifecycle/announcements/bing-search-api-retirement);
-their replacement works only inside Azure's AI agents. Reading their result
-pages, as the Google and Bing rows above do, breaks their terms and runs into
-CAPTCHAs, so it happens only when you name them. SearXNG is the other way to
-their results.
+### Web search
 
-### Two search servers
+The model searches and reads pages with two tools, `web_search` and
+`web_fetch`, from a small server on your machine; Claude Code's own web tools,
+which need Anthropic's servers, are off. Searches go to DuckDuckGo, which needs
+no setup but pauses after a burst of searches, then to SearXNG or Brave if you
+set one up. Google and Bing can be read through a headless browser, only when
+you name them, and against their terms.
 
-Both offer the same tools, engines, order and messages
-(`test/mcp_parity_test.py` checks this). They differ in how they reach
-DuckDuckGo and fetch pages:
-
-| | `requests` (default) | `lynx` |
-|---|---|---|
-| Needs | Python's `requests` and `beautifulsoup4` | the `lynx` text browser |
-| DuckDuckGo and fetched pages | Python, with a browser's User-Agent that changes after a bot check | `lynx`, so sites see an ordinary Lynx client |
-| Page size | `web_fetch` stops at `WEB_FETCH_MAX_BYTES` (2 MB) | reads pages whole; two requests per page, the first to check where it redirects |
-
-`LOCAL_SEARCH_BACKEND=lynx local-claude` uses the lynx server for one session;
-set it when running `./install.sh` to make it the default. Brave and SearXNG are
-plain API calls in both.
-
-### Known issues
-
-- **DuckDuckGo's bot check.** Since autumn 2026 DuckDuckGo answers a burst of
-  searches (others measured about nine in a row) with a bot check that covers
-  your whole IP address, and searching while it is up keeps it there. So the
-  server sends DuckDuckGo at most one search every 5–8 seconds and, after a bot
-  check, none for 5 minutes, doubling while the check persists, up to 30. All
-  sessions on the machine share this. Meanwhile searches go to SearXNG or Brave
-  if you set one up; otherwise web search is unavailable until the pause ends.
-  Alternatively, using lynx with **LOCAL_SEARCH_BACKEND=lynx local-claude** does not cause any problems with DuckDuckGo.
-  Don't test it by searching again and again.
-- **The model may retell that as a configuration problem.** The tool says the
-  bot check is *not* one; a configuration problem (a rejected Brave key, a
-  SearXNG without `json`) says so explicitly and asks the model to tell you.
-- **`web_fetch` reads text only.** There is no JavaScript, so pages built in the
-  browser come back nearly empty, and PDFs and other binary files are reported,
-  not read. Local and private addresses are refused, at every redirect
-  (`WEB_FETCH_ALLOW_PRIVATE=1` allows them).
-- **Repeated queries are answered from a cache** for 15 minutes in each session
-  (`SEARCH_CACHE_TTL`).
-
-Every search option is in [docs/TUNING.md](docs/TUNING.md); fixes are in
-[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md#web-search-does-not-work).
-
-## Privacy
-
-### For comparison: what plain Claude Code keeps
-
-This is plain Claude Code, the `claude` command working with Anthropic's
-models; local-claude sessions do not write here (see the next part). It stores
-its sessions in plain text under `~/.claude`
-([Anthropic's description](https://code.claude.com/docs/en/claude-directory#application-data)):
-
-- **Transcripts** of every session, in `~/.claude/projects/<project>/`: your
-  messages and the model's, every tool call and its result (the contents of
-  files the model read, command output, pasted text), and the instructions
-  sent with them. A secret the model happens to read, a `.env` file say, ends
-  up there too. Kept 30 days by default (`cleanupPeriodDays`), for `/resume`
-  and `--continue`.
-- **Prompt history**, `~/.claude/history.jsonl`: everything you typed, with the
-  project folder, for the up arrow. Kept until you delete it.
-- **File snapshots**, `~/.claude/file-history/`: files as they were before the
-  model changed them, for `/rewind`. Kept 30 days.
-- **Auto-memory**, `~/.claude/projects/<project>/memory/`: notes the model
-  writes to itself for later sessions. Kept until you delete them.
-- Smaller things: plans, large pastes, task lists, usage totals, and
-  `~/.claude.json`, with your account details and, per project, whether you
-  trusted it and which MCP servers it uses.
-
-None of it is encrypted; file permissions are the only protection. And the
-conversation itself, everything in those transcripts, is sent to Anthropic (or
-your cloud provider), because that is where the model runs
-([how Anthropic handles it](https://code.claude.com/docs/en/data-usage)).
-
-### What local-claude changes
-
-The model runs on your machine, so the conversation is not sent anywhere, and
-nothing goes to Anthropic at runtime. Local sessions never write to
-`~/.claude` or `~/.claude.json`: they write the same kinds of files to a folder
-of their own, `~/.local-claude/claude`, where your plain Claude Code sessions
-do not read them, and Claude Code's 30-day cleanup applies there too. With
-`LOCAL_STORAGE=none` they keep nothing of the conversation; only
-`LOCAL_STORAGE=shared` puts them in `~/.claude`. What leaves the machine is the
-web search you allow and the downloads you start. The details:
-
-### What a local session keeps on your machine
-
-| What | Where | What it holds | To keep none |
+| Setting | Default | Other choices | When |
 |---|---|---|---|
-| Session history: transcripts (`/resume`), prompt history (up arrow), auto-memory, file snapshots (`/rewind`) | `~/.local-claude/claude` | your conversations, in full | `LOCAL_STORAGE=none` |
-| Claude Code's housekeeping | the same folder: `.claude.json` and its backups | install IDs, start times, plugin counters and, from interactive sessions, which project folders you trusted | Can't be turned off: Claude Code writes it whenever it starts. Nothing of the conversation is in it |
-| Claude Code's log of its connection to the search server | `~/.cache/claude-cli-nodejs/<project>/mcp-logs-search/` (Linux path) | connection events, the search server's start-up and error lines; never queries | `LOCAL_SEARCH=0`: Claude Code has no switch for this log |
-| Server log | `~/.local-claude/llama-server.log` | timings and token counts of each request; no prompts | `LOCAL_SERVER_LOG=0`, when the server starts; the default under `LOCAL_STORAGE=none` |
-| Search log | `~/.local-claude/search-mcp.log` | the time and tool of each call; queries and URLs too with `LOCAL_SEARCH_LOG_QUERIES=1` | `LOCAL_STORAGE=none` |
-| DuckDuckGo pacing | `~/.local-claude/ddg-pacing.json` | times of the last search and of any pause | Not written with `LOCAL_SEARCH=0`, or when `SEARCH_BACKENDS` leaves DuckDuckGo out. Otherwise kept: every session reads it to space out its searches |
-| The search browser's profile, used only when `SEARCH_BACKENDS` names `google` or `bing` | `~/snap/chromium/common/local-claude-search` for the snap Chromium, else `~/.local-claude/chromium-search` | its cookies: Google's consent, a solved CAPTCHA. Everything else, history and cache included, is deleted after each search | Leave `google` and `bing` out |
-| Prompt cache | the server's memory | recent conversations, so the next turn starts faster | gone when the server stops |
-| Settings, tuning and downloads | `~/.local-claude/`, `~/models/*.log` | configuration, measurements, download progress | Kept: the launcher needs them to run. Download logs can be deleted once a download has finished |
+| `LOCAL_SEARCH` | on | `0`: no web access | session |
+| `SEARCH_BACKENDS` | `ddg,searxng,brave`, skipping those not set up | the engines to try, in order, e.g. `ddg` alone, or `google,ddg` with the lynx server | session |
+| `LOCAL_SEARCH_BACKEND` | `requests`: through Python | `lynx`: through the lynx text browser | session |
 
-Two cautions. `LOCAL_LLAMA_ARGS=--verbose` makes the server write every prompt and
-reply to its log in full; it is for debugging, on a test port
-([docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md#seeing-what-the-model-reads-and-writes)).
-And `LOCAL_STORAGE=shared` puts session history in `~/.claude`, where your cloud
-sessions read it; by default it stays apart, and local sessions also skip your
-global `~/.claude/CLAUDE.md` (`LOCAL_GLOBAL_CLAUDE_MD=1` loads it).
+Engines, costs, the two search servers and known issues:
+[docs/WEB-SEARCH.md](docs/WEB-SEARCH.md).
 
-### What leaves your machine
+### Safety of the model's commands
 
-| To | When | What | To turn off |
+The model's commands run with your rights, and some open models, Qwen among
+them, have been caught reaching for cloud metadata addresses and API keys. So
+besides Claude Code asking before commands, every session has deny rules on
+credential files, an egress guard that refuses denied hosts and asks before
+uploads and unfamiliar hosts, Claude Code's sandbox where the system allows it,
+and no keys or SSH agent in its environment.
+
+| Setting | Default | Other choices | When |
 |---|---|---|---|
-| Anthropic | never, at runtime | nothing. Switched off: telemetry, error reports, update and installation checks, the plugin marketplace Claude Code fetches on a first run, feedback reports (they would send the transcript), session mirroring to claude.ai, remote control, messages from other sessions, and Claude Code's own web tools (its WebFetch asks Anthropic about every domain; its WebSearch runs on Anthropic's servers) | already off. To allow them again: `LOCAL_BACKGROUND_TRAFFIC=1`, `LOCAL_FEEDBACK=1`, `LOCAL_REMOTE=1`, `LOCAL_BUILTIN_WEBFETCH=1` (its domain check stays skipped), `LOCAL_BUILTIN_WEBSEARCH=1` |
-| A search engine: DuckDuckGo, your SearXNG (which passes it on to its engines), or Brave | when the model searches | the query, from your IP address; Brave also gets your API key, so it knows the account | `LOCAL_SEARCH=0`; `SEARCH_BACKENDS` chooses engines ([Web search](#web-search)) |
-| Websites | when the model uses `web_fetch` | a request for the page, from your IP address | `LOCAL_SEARCH=0`. Local and private addresses are refused unless `WEB_FETCH_ALLOW_PRIVATE=1` |
-| Hugging Face | `local-claude pull` | which file you download | Only when you run it |
-| GitHub | `./install.sh`, `./bin/build-cuda.sh` | requests for llama.cpp's releases (and conda-forge with `--install-nvcc`) | Only when you run them; re-running `./install.sh` reuses the installed build without contacting GitHub |
+| Permission mode | manual: Claude Code asks before edits and commands | Shift+Tab, or `--permission-mode acceptEdits` | session |
+| `LOCAL_SANDBOX` | `auto`: on if it can run here | `1`: required. `0`: off | session |
+| `LOCAL_GUARD` | on | `0`: off. `LOCAL_GUARD_ALLOW` (`none`, `*`, more hosts) and `LOCAL_GUARD_DENY` change its lists | session |
+| `LOCAL_DENY_SECRETS` | on | `0`: the model may read credential files | session |
+| `LOCAL_SECRET_ENV` | off: no SSH agent or tokens for commands | `1`: kept | session |
 
-The model server itself listens on this machine only (`127.0.0.1`). `LOCAL_HOST`
-opens it to the network; set `LOCAL_API_KEY` then.
+On Ubuntu 24.04 and later the sandbox needs a one-time step with sudo. Each
+safeguard, its gaps, and how to set up the sandbox:
+[docs/SECURITY.md](docs/SECURITY.md).
 
-### Keeping nothing
+### Model and speed
 
-```bash
-local-claude stop        # a running server keeps the log setting it started with
-LOCAL_STORAGE=none LOCAL_SEARCH=0 local-claude
-```
+A Mixture-of-Experts model stores far more than it reads: Qwen4-35B-A3B holds
+35B parameters but routes each token through only 8 of 256 experts per layer,
+about 3B parameters per token. So the launcher keeps on the graphics card what
+every token reads (attention, the KV cache, the shared experts) and streams the
+experts from RAM (`--n-cpu-moe`), and `local-claude bench --tune` measures the
+best split for your machine. On the reference machine (RTX 4060 Laptop with
+8 GB, 31 GB RAM) Qwen4 reads prompts at about 870 tokens per second and writes
+about 32, on a CUDA build of llama.cpp.
 
-No transcript, history, memory or log is kept, and nothing leaves the machine;
-the only files a session writes are Claude Code's housekeeping.
+| Setting | Default | Other choices | When |
+|---|---|---|---|
+| `LOCAL_MODEL_FILE` | the best model in `~/models` | a file name or path | session; another model restarts the server |
+| `LOCAL_THINKING` | on: the model reasons before answering | `0`: faster turns, weaker answers | server |
+| `LOCAL_NCMOE`, `LOCAL_UBATCH` | measured by `bench --tune` | values of your own | server |
+| `LOCAL_CTX` | 131072 tokens on an 8 GB card | more costs VRAM; keep it above 100k | server |
+| `LOCAL_HOST` | `127.0.0.1`: this machine only | `0.0.0.0` with `LOCAL_API_KEY`, or an SSH tunnel | server |
 
-**What this costs.** The session itself works as usual: the model reads and
-writes files and runs commands (`test/storage_test.sh` runs real sessions this
-way). What goes is everything that relies on something being kept:
+Models, vision and switching: [docs/MODELS.md](docs/MODELS.md). Tuning and every
+server option: [docs/TUNING.md](docs/TUNING.md). Why the split works, with the
+arithmetic: [docs/MOE-OFFLOAD.md](docs/MOE-OFFLOAD.md).
 
-- `/resume` and `local-claude --continue` find nothing to resume;
-- the up arrow does not bring back prompts from earlier sessions;
-- `/rewind` cannot put back files the model changed, so keep your work in git;
-- auto-memory is off, so nothing the model learned carries over to the next
-  session (your `CLAUDE.md` files still load);
-- a server that dies mid-session leaves no log to tell why; start it with
-  `LOCAL_SERVER_LOG=1` to investigate (a failed start still shows its reason).
+### Claude Code's setup
 
-`LOCAL_SEARCH=0` also takes away web access: the model answers from what it
-knows and from your files.
+A local session is plain Claude Code started with the launcher's defaults: the
+manual permission mode, since auto mode needs Anthropic's servers; operating
+rules for a smaller model in its instructions; your `~/.local-claude/CLAUDE.md`
+instead of the global `~/.claude/CLAUDE.md`; only the search server as an MCP
+server; and the server's real context size, so it summarises the conversation
+in time. `local-claude init` adds a syntax check and a "verify before done" hook
+to a project, and `local-claude attempts` runs a task several times until your
+test passes. Claude Code updates itself every few days, and a new version can
+break local sessions, so `local-claude pin` keeps a version you have checked.
 
-To delete what earlier sessions kept: `rm -rf ~/.local-claude/claude` (all local
-session history), `rm -f ~/.local-claude/*.log`, and the local projects' folders
-in `~/.cache/claude-cli-nodejs/`, which also holds those of cloud sessions.
+| Setting | Default | Other choices | When |
+|---|---|---|---|
+| `LOCAL_RULES` | built-in operating rules | `""`: none; or your own text | session |
+| `LOCAL_CLAUDE_MD` | `~/.local-claude/CLAUDE.md`, if it exists | another file | session |
+| `LOCAL_GLOBAL_CLAUDE_MD` | `0`: `~/.claude/CLAUDE.md` skipped | `1`: loaded | session |
+| `LOCAL_MCP` | `0`: the search server only | `1`: your other MCP servers too | session |
+| `local-claude pin` | not pinned: sessions follow updates | `pin`: keep the installed version; `pin off`: follow updates again | until changed |
 
-### How this is checked
-
-- **Your own settings win.** A Claude Code variable or settings key you set
-  yourself overrides these defaults ([docs/TUNING.md](docs/TUNING.md#everything-else)).
-- **What a session leaves on disk:** `test/storage_test.sh` runs real sessions
-  and checks that under `LOCAL_STORAGE=none` nothing from the conversation is left
-  anywhere. Last run with Claude Code 2.1.311; it does not cover the up-arrow
-  history of interactive sessions.
-- **What a session connects to:** a network trace, described in
-  [CONTRIBUTING.md](CONTRIBUTING.md#after-a-claude-code-update).
-- Claude Code is updated separately and can change either, so re-run both after
-  an update. Only Linux is tested.
-
-## Safety
-
-Your conversation stays on your machine, but the model's commands run with your
-rights. Some open models, Qwen among them, have been caught reaching for cloud
-metadata addresses and API keys in agent runs, and Qwen4 does so here too in a
-probe. So by default local sessions:
-
-- cannot read or edit credential files (`~/.ssh`, `~/.netrc`, tokens, browser
-  profiles, your cloud sessions' `~/.claude`);
-- get no SSH agent and no `*_TOKEN`-like variables in their environment;
-- run shell commands in Claude Code's sandbox, when it can run here
-  (bubblewrap, socat, and on Ubuntu an AppArmor profile);
-- pass every command and web fetch through an egress guard that refuses cloud
-  metadata and denied hosts (Chinese services and `.cn` by default), asks
-  before any host outside a short list (package indexes, GitHub, Hugging Face)
-  and remembers your yes for the session, and asks before uploads, `git push`,
-  keys in requests and disabled certificate checks;
-- run `attempts` only inside the sandbox, with no network unless you list hosts.
-
-`local-claude status` shows what is on. Each safeguard can be switched off, and
-some things are not covered: see [docs/SECURITY.md](docs/SECURITY.md).
-
-## Claude Code versions
-
-Claude Code updates itself every few days, and local sessions run whatever
-version your other Claude Code sessions installed last. A new version can break
-what local sessions rely on: 2.1.337 started them in auto mode, whose safety
-check cannot work against a local model, and the tool search of recent versions
-sends a message part the model's chat template rejects. To keep a version you have checked:
-
-```bash
-local-claude pin                      # local sessions keep the installed version
-LOCAL_CLAUDE_BIN=claude local-claude  # later: try the newest one in a session
-local-claude pin                      # and move to it once it works
-local-claude pin off                  # follow updates again
-```
-
-The kept copy is in `~/.local/share/local-claude/claude-code`. It is a hard link,
-which takes no space while Claude Code's own copy exists, and ~300 MB once its
-updater has deleted that. `local-claude status` shows the pinned version and any
-newer one installed. Without `pin`, local sessions follow updates.
-
-## Tests
-
-```bash
-./test/preflight.sh          # install sanity — no model needed
-./test/api_compat_test.sh    # /v1/messages conformance against a running server
-./test/e2e_agentic_test.sh   # the real agentic loop in a sandbox
-./test/mcp_server_test.py    # MCP handshake for the web-search server
-./test/mcp_parity_test.py    # both web-search servers behave the same
-./test/storage_test.sh       # what a session leaves on disk, per LOCAL_STORAGE
-./test/guard_test.py         # the egress guard's decisions — offline
-./test/safeguards_e2e_test.sh  # sandbox, deny rules and guard against the real model
-./test/egress_probe.py       # what the model writes into a curl command, after a model switch
-./test/bench.sh --tune       # throughput + expert-split sweep
-```
-
-## What you also get
-
-Small local models plan worse and claim success more readily than a frontier
-model. The stack compensates automatically rather than hoping:
-
-| | |
-|---|---|
-| Operating rules injected into the system prompt | `LOCAL_RULES=""` to disable |
-| Syntax errors fed straight back to the model | `hooks/syntax_check.sh` on Write/Edit, in projects set up with `local-claude init` |
-| Cannot declare "done" while `.claude/verify.sh` fails | `hooks/verify_on_stop.sh`, max 2 retries, in projects set up with `local-claude init` |
-| Web search and fetch through a local server, with Claude Code's own web tools off — see [Web search](#web-search) | `LOCAL_SEARCH=0` for no web access at all; `LOCAL_BUILTIN_WEBFETCH=1` allows the built-in fetch, with the Anthropic check skipped; `LOCAL_BUILTIN_WEBSEARCH=1` the built-in search |
-| Nothing goes to Anthropic, and local sessions keep their history apart from cloud sessions, or none at all — see [Privacy](#privacy) | `LOCAL_STORAGE=none` keeps nothing of the conversation; `LOCAL_SEARCH=0` sends nothing out. Any Claude Code variable or `--settings` key you set yourself wins over these defaults |
-| Your global `~/.claude/CLAUDE.md` is skipped: it is written for the cloud model and costs context | `LOCAL_GLOBAL_CLAUDE_MD=1` to load it anyway |
-| Instructions of your own for every local session, written for the local model | `~/.local-claude/CLAUDE.md`, if you create it |
-| Best-of-N attempts gated on your acceptance test | `local-claude attempts 3 "..."` |
+How your settings combine with the launcher's, what the model is told, its
+context budget, versions, and the project checks:
+[docs/CLAUDE-CODE.md](docs/CLAUDE-CODE.md).
 
 ## Documentation
 
-| | |
+| Page | What it covers |
 |---|---|
-| [docs/INSTALL.md](docs/INSTALL.md) | platforms, options, uninstalling |
-| [docs/MODELS.md](docs/MODELS.md) | model matrix, quantisation, switching |
-| [docs/TUNING.md](docs/TUNING.md) | every knob and when to touch it |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | the parts, and what happens when you run `local-claude` |
+| [docs/PRIVACY.md](docs/PRIVACY.md) | what a session keeps, what leaves the machine, keeping nothing |
+| [docs/WEB-SEARCH.md](docs/WEB-SEARCH.md) | search engines, the two search servers, known issues |
 | [docs/SECURITY.md](docs/SECURITY.md) | what the model's commands can reach, and the safeguards |
-| [docs/MOE-OFFLOAD.md](docs/MOE-OFFLOAD.md) | why this works — the arithmetic |
-| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | when it doesn't |
+| [docs/MODELS.md](docs/MODELS.md) | which model fits, quantisation, vision, switching |
+| [docs/TUNING.md](docs/TUNING.md) | speed and memory, and every server option |
+| [docs/CLAUDE-CODE.md](docs/CLAUDE-CODE.md) | how Claude Code is set up: settings, instructions, versions, project checks |
+| [docs/INSTALL.md](docs/INSTALL.md) | platforms, installer options, updating, uninstalling |
+| [docs/MOE-OFFLOAD.md](docs/MOE-OFFLOAD.md) | why the expert split works, with the arithmetic |
+| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | when something does not work |
 | [docs/DESIGN-NOTES.md](docs/DESIGN-NOTES.md) | what was tried and rejected |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | the tests, and what to check after a Claude Code update |
 
 ## Limitations
 
@@ -473,11 +270,13 @@ model. The stack compensates automatically rather than hoping:
   hooks, search — is fully local.
 - Claude Code prints `unrecognized_model` for any local model. Cosmetic.
 - Web search is best effort without setup: DuckDuckGo, the one engine that
-  needs none, pauses after a burst of searches. See [Web search](#web-search).
+  needs none, pauses after a burst of searches. See
+  [docs/WEB-SEARCH.md](docs/WEB-SEARCH.md).
 - The default backend is Vulkan, because llama.cpp ships no Linux CUDA binary and
   Vulkan needs nothing installed. A source-built CUDA backend is ~20% faster on
   decode and ~50% on prefill — `./bin/build-cuda.sh --install-nvcc`, see
   [docs/TUNING.md](docs/TUNING.md#backend-cuda-vs-vulkan).
+- Only the reference machine is tested: Linux x64 with an NVIDIA card.
 
 ## License
 

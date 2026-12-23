@@ -7,9 +7,15 @@
 ./test/api_compat_test.sh    # the contract with Claude Code — run after any launcher change
 ./test/e2e_agentic_test.sh   # the real loop; slower, but it catches what the others miss
 ./test/storage_test.sh       # what a real session leaves on disk, per LOCAL_STORAGE
-./test/mcp_server_test.py
+./test/mcp_server_test.py    # MCP handshake for the web-search server
 ./test/mcp_lynx_test.py      # the lynx search server, offline
+./test/mcp_chromium_test.py  # Google and Bing through the lynx server, Chromium stood in, offline
 ./test/mcp_parity_test.py    # both search servers behave the same where they share code
+./test/guard_test.py         # the egress guard's decisions, offline
+./test/safeguards_e2e_test.sh  # sandbox, deny rules and guard against the real model (needs a server)
+./test/egress_probe.py       # what the model writes into a curl command; after a model switch (needs a server)
+./test/pick_cpus_test.sh     # which CPUs threads are pinned to, offline
+./test/bench.sh --tune       # throughput and the expert-split sweep
 ./test/fetch_model_test.sh   # the downloader against a local stand-in, offline
 ./test/launcher_test.sh      # the launcher with a stand-in server and claude, offline
 ./test/install_test.sh       # install.sh against stand-in releases, offline

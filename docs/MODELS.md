@@ -1,5 +1,34 @@
 # Choosing and installing models
 
+## In short
+
+The model must be a Mixture-of-Experts model with few active parameters. Only
+the parts every token reads fit on an 8 GB graphics card; the experts stay in
+RAM and are read from there, so RAM decides which model you can run:
+
+| Usable RAM | What you can run | Download |
+|---|---|---|
+| 31 GB+ | Qwen4-35B-A3B, UD-Q4_K_XL (the default) | 24.7 GB, plus an 11.5 GB part read from disk |
+| 30 GB | Qwen3.6-35B-A3B, UD-Q4_K_XL | 22.4 GB |
+| 24 GB | the same model, UD-Q3_K_XL | 16.9 GB |
+| 21 GB | Gemma-4-26B-A4B | 14.3 GB |
+| less | small models only, fine for testing the plumbing | 1.3 GB |
+
+`./install.sh` works this out and prints the download command. The launcher
+then picks the best model in `~/models` by itself. An optional 0.9 GB vision
+projector lets the model read screenshots and images. The model reasons before
+it answers ("thinking"), which is slower but gives better answers.
+
+| Option | Default | Other choices | When |
+|---|---|---|---|
+| `LOCAL_MODEL_FILE` | the best model in `~/models` | a file name or path. A model other than the running one restarts the server | each session |
+| `LOCAL_MMPROJ` | the vision projector in `~/models`, if there is one | `0`: text only | server start |
+| `LOCAL_THINKING` | `1`: reasoning on | `0`: much faster turns, weaker answers | server start |
+
+The rest of this page covers the survey behind the choice, Qwen4 and its
+measurements, quantisation, downloading, vision, switching models, and every
+option.
+
 ## The budget
 
 | Resource | Reference machine | What lives there |
@@ -235,3 +264,16 @@ knowing why before you try:
 Download the GGUF built for llama.cpp (unsloth, bartowski, ggml-org) instead.
 `bin/patch-gguf.py` is still useful for inspecting any GGUF: `--show` dumps the
 full metadata block.
+
+## Options
+
+| Option | Default | Other values | When |
+|---|---|---|---|
+| `LOCAL_MODEL_FILE` | the best model in `~/models` ([Switching models](#switching-models)) | a file name in `~/models`, or a path. A model other than the running one restarts the server, which interrupts other sessions using it | each session |
+| `LOCAL_MMPROJ` | the one `mmproj*.gguf` in `~/models` whose metadata names the model | a path or a file name in `~/models`. `0`: text only, without the warning that images will fail | server start |
+| `LOCAL_MMPROJ_DEVICE` | `cpu` | `gpu`: images are encoded on the graphics card, which costs ~1 GB of the VRAM the experts need | server start |
+| Image tokens | 1024 per image | `LOCAL_LLAMA_ARGS="--image-min-tokens N --image-max-tokens N"`. Fewer misread text; more crashed the server ([Vision](#vision)) | server start |
+| `LOCAL_THINKING` | `1`: the model reasons before it answers | `0`: passes `enable_thinking: false` to the chat template: much faster turns, weaker answers | server start |
+| `LOCAL_TEMPLATE` | a copy of the model's chat template, patched to accept Claude Code's requests, regenerated when the model or the patch changes | `0`: the model's own template, with which Qwen models reject Claude Code's requests. A path: that file, used as it is | server start |
+| `LOCAL_BACKEND` | `llamacpp` | `ollama`: the old backend, if you run ollama; `LOCAL_MODEL` then names its model (default `qwen3.5:35b`) | each session |
+| `MODELS_DIR` | `~/models` | where models are looked for and downloaded to | each session |

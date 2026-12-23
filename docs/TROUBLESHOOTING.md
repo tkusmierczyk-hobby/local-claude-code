@@ -103,11 +103,44 @@ minutes — so `API_TIMEOUT_MS` must stay large enough not to abort it.
 
 ## The session overflows or "autocompact is thrashing"
 
-Claude Code assumes a 200k window for any model it does not recognise. The
-launcher tells it the truth by reading the running server's real context and
-exporting `CLAUDE_CODE_MAX_CONTEXT_TOKENS`. If you see this anyway, your context
-is too small — it must clear 100k, because Claude Code will not compact below
-that. Raise `LOCAL_CTX`, then re-tune.
+Claude Code assumes a far larger window than the server holds for any model it
+does not recognise (1M tokens in 2.1.346). The launcher tells it the truth by
+reading the running server's real context and exporting
+`CLAUDE_CODE_MAX_CONTEXT_TOKENS`. If you see this anyway, your context is too
+small — it must clear 100k, because Claude Code will not compact below that.
+Raise `LOCAL_CTX`, then re-tune.
+
+## "Context size has been exceeded"
+
+The full message is `API Error: 500 Context size has been exceeded`. Two
+requests were running at once, and together they needed more than the
+server's context pool (131,072 tokens on an 8 GB card). The server's two slots
+share that pool, so either request alone may use all of it, but not both
+together. When the pool runs out, every request in progress fails, which is why
+Claude Code calls it temporary: once the other request has finished, sending a
+message again usually works.
+
+The usual second request is a subagent. Claude Code's background requests
+(session titles, summaries) are a few hundred tokens, but a subagent started
+with the Agent tool has a context of its own that can grow like the main
+conversation, and by default it runs in the background, next to it. Tested with
+a stand-in server that records requests (Claude Code 2.1.346): two subagents
+ran at the same time as each other and as the main conversation.
+
+To make it impossible, start the server with one slot, so that requests take
+turns:
+
+```bash
+local-claude stop                  # when no session is using the server
+LOCAL_SLOTS=1 local-claude
+```
+
+Background requests and subagents then wait for each other, and a conversation
+pushed out of the pool is read back from the RAM cache or, if it does not fit
+there, processed again (about 2.5 minutes for 100k tokens here). This has not
+been tested with the real model. Per session, `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`
+together with `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=1` also left one request at a
+time in that test; the model is then refused a second subagent while one runs.
 
 ## Downloads
 

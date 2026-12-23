@@ -31,7 +31,13 @@ The repo itself stays wherever you cloned it; the symlink resolves back to it, s
 ./install.sh --no-symlink       # don't touch ~/.local/bin
 ```
 
-Environment overrides: `LOCAL_CLAUDE_PREFIX`, `LOCAL_CLAUDE_STATE`, `MODELS_DIR`.
+To install elsewhere, set these the same way for `install.sh` and the launcher:
+
+| Option | Default | What lives there |
+|---|---|---|
+| `LOCAL_CLAUDE_PREFIX` | `~/.local/share/local-claude` | llama.cpp builds, `current` pointing at the one in use, the pinned Claude Code |
+| `LOCAL_CLAUDE_STATE` | `~/.local-claude` | tuned values, chat templates, logs, the search configuration, the local sessions' folder |
+| `MODELS_DIR` | `~/models` | model files |
 
 ## Platforms
 

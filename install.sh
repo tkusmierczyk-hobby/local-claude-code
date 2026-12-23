@@ -340,5 +340,6 @@ cat <<'NEXT'
     local-claude bench --tune    # find the best expert split for this GPU
     local-claude                 # start coding
 
-  See docs/MODELS.md for the full model matrix and docs/TUNING.md for the knobs.
+  See docs/MODELS.md for the full model matrix, and README.md for the working
+  modes and the settings of each area, with links to every option.
 NEXT
