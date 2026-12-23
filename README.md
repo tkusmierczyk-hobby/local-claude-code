@@ -22,6 +22,51 @@ This page gives the overview: how to start, the working modes, and what
 local-claude does in each area, with the settings you are most likely to change.
 Each area links to its own page with the details and every option.
 
+## Try the main options
+
+Once it is installed ([Quickstart](#quickstart)), each line below starts a
+session with one thing changed. A setting in front of the command lasts for that
+session; `export` it to make it your default.
+
+```bash
+# Privacy: what a session keeps on disk
+local-claude                                # history kept apart from your cloud sessions
+LOCAL_STORAGE=none local-claude             # keep nothing of the conversation
+LOCAL_STORAGE=shared local-claude           # history in ~/.claude, shared with your cloud sessions
+
+# Web search
+LOCAL_SEARCH=0 local-claude                 # no web access at all
+SEARCH_BACKENDS=ddg local-claude            # DuckDuckGo only, no other engine
+LOCAL_SEARCH_BACKEND=lynx local-claude      # search through the lynx text browser (needs lynx)
+LOCAL_SEARCH_BACKEND=lynx SEARCH_BACKENDS=bing,ddg local-claude    # Bing first (needs lynx, Chromium)
+LOCAL_SEARCH_BACKEND=lynx SEARCH_BACKENDS=google,ddg local-claude  # Google first (needs lynx, Chromium)
+
+# Safety of the model's commands
+local-claude status                         # which safeguards are on, and why the sandbox is not
+LOCAL_GUARD_ALLOW=none local-claude         # ask before a command reaches any host at all
+local-claude --permission-mode acceptEdits  # edit files without asking; commands still ask
+
+# All of it: nothing kept, no web, ask before any host ("stealth", see Working modes)
+LOCAL_STORAGE=none LOCAL_SEARCH=0 LOCAL_GUARD_ALLOW=none local-claude
+
+# Model and speed: these apply when the server starts, so run `local-claude stop` first
+LOCAL_THINKING=0 local-claude               # no reasoning step: much faster turns, weaker answers
+local-claude bench --tune                   # measure the fastest split for your machine
+
+# Working in a project
+local-claude -p "summarise this repository" </dev/null   # one answer, then exit
+local-claude init                           # syntax check after edits, your test before "done"
+```
+
+Google and Bing are read through a headless Chromium, against their terms.
+Each gets at most one search per 15 seconds, and a CAPTCHA pauses it for half
+an hour, while DuckDuckGo, next in the list, answers instead. In tests here
+Bing answered and Google showed a CAPTCHA
+([details](docs/WEB-SEARCH.md#search-engines)).
+[Working modes](#working-modes) explains the privacy choices, and the sections
+under [What it does, area by area](#what-it-does-area-by-area) list the other
+settings and their alternatives.
+
 ## Requirements
 
 - **Claude Code** already installed and on your `PATH`
