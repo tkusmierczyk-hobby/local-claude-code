@@ -20,9 +20,10 @@ too, as do the network requests of commands you approve.
 | `LOCAL_SERVER_LOG` | `1`: the server logs timings and token counts, never prompts; `0` under `LOCAL_STORAGE=none` | `0`: no server log | server start |
 | `LOCAL_BACKGROUND_TRAFFIC`, `LOCAL_FEEDBACK`, `LOCAL_REMOTE` | off: nothing goes to Anthropic | `1` turns one part of Claude Code's traffic back on ([below](#options)) | each session |
 
-Ready-made combinations, from the default to keeping nothing and sending
-nothing, are in the README's [Working modes](../README.md#working-modes). The
-rest of this page gives the details: what plain Claude Code keeps, every file a
+The README has commands to try each choice
+([Try the main options](../README.md#try-the-main-options)) and the strictest
+combination, which keeps nothing and sends nothing
+([Privacy](../README.md#privacy)). The rest of this page gives the details: what plain Claude Code keeps, every file a
 local session writes, every connection it makes, and what keeping nothing
 costs.
 
@@ -106,9 +107,8 @@ LOCAL_STORAGE=none LOCAL_SEARCH=0 local-claude
 No transcript, history, memory or log is kept, and the model has no web tools;
 the only file of the session is Claude Code's housekeeping. Stop the server
 first only if no other session is using it. The README's
-[Working modes](../README.md#working-modes) has this and the other
-combinations, including a stricter one that also has the guard ask before
-every host.
+[Privacy](../README.md#privacy) section has a stricter version, which also
+has the guard ask before every host.
 
 ### What keeping nothing costs
 

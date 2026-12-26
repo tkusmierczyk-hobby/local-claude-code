@@ -18,9 +18,10 @@ llama-server  (llama.cpp — user-space, no root)
   └─ RAM   routed expert weights            --n-cpu-moe N
 ```
 
-This page gives the overview: how to start, the working modes, and what
-local-claude does in each area, with the settings you are most likely to change.
-Each area links to its own page with the details and every option.
+This page gives the overview: commands to try the main options, how to
+install, and what local-claude does in each area, with the settings you are
+most likely to change. Each area links to its own page with the details and
+every option.
 
 ## Try the main options
 
@@ -28,56 +29,100 @@ Once it is installed ([Quickstart](#quickstart)), each line below starts a
 session with one thing changed. A setting in front of the command lasts for that
 session; `export` it to make it your default.
 
+**Privacy: what a session keeps on disk.**
+
 ```bash
-# Privacy: what a session keeps on disk
 local-claude                                # history kept apart from your cloud sessions
 LOCAL_STORAGE=none local-claude             # keep nothing of the conversation
 LOCAL_STORAGE=shared local-claude           # history in ~/.claude, shared with your cloud sessions
+```
 
-# Web search
+More in [docs/PRIVACY.md](docs/PRIVACY.md): what each choice keeps, what leaves
+the machine, and what keeping nothing costs.
+
+**Web search.**
+
+```bash
 LOCAL_SEARCH=0 local-claude                 # no web access at all
 SEARCH_BACKENDS=ddg local-claude            # DuckDuckGo only, no other engine
 LOCAL_SEARCH_BACKEND=lynx local-claude      # search through the lynx text browser (needs lynx)
 LOCAL_SEARCH_BACKEND=lynx SEARCH_BACKENDS=bing,ddg local-claude    # Bing first (lynx + Chromium)
 LOCAL_SEARCH_BACKEND=lynx SEARCH_BACKENDS=google,ddg local-claude  # Google first (lynx + Chromium)
-
-# Safety of the model's commands
-local-claude status                         # which safeguards are on, and why the sandbox is not
-LOCAL_GUARD_ALLOW=none local-claude         # ask before a command reaches any host at all
-local-claude --permission-mode acceptEdits  # edit files without asking; commands still ask
-
-# All of it: nothing kept, no web, ask before any host ("stealth", see Working modes)
-LOCAL_STORAGE=none LOCAL_SEARCH=0 LOCAL_GUARD_ALLOW=none local-claude
-
-# Never ask: everything runs, but suspicious hosts, uploads and credential files are refused
-LOCAL_GUARD_ALLOW='*' local-claude --dangerously-skip-permissions
-
-# Model and speed: these apply when the server starts, so run `local-claude stop` first
-LOCAL_THINKING=0 local-claude               # no reasoning step: much faster turns, weaker answers
-local-claude bench --tune                   # measure the fastest split for your machine
-
-# Working in a project
-local-claude -p "summarise this repository" </dev/null   # one answer, then exit
-local-claude init                           # syntax check after edits, your test before "done"
+# Brave as a fallback when DuckDuckGo refuses: put its API key in ~/.local-claude/brave-search.key
 ```
 
 Google and Bing are read through a headless Chromium, against their terms.
 Each gets at most one search per 15 seconds, and a CAPTCHA pauses it for half
 an hour, while DuckDuckGo, next in the list, answers instead. In tests here
-Bing answered and Google showed a CAPTCHA
-([details](docs/WEB-SEARCH.md#search-engines)).
-"Never ask" leaves the egress guard as the only check, and it reads just the
-text of a command. It refuses cloud metadata addresses, denied domains (Chinese,
-Russian, Iranian and Israeli; change them in `~/.local-claude/guard-domains.conf`),
-file-sharing and paste sites, uploads, `git push` and access to credential
-files, but a script the model writes and runs can
-still connect anywhere; only the [sandbox](docs/SECURITY.md#setting-up-the-sandbox) stops
-that. Nothing asks before files are deleted or overwritten either, so keep work
-in git, and push yourself.
+Bing answered and Google showed a CAPTCHA. More in
+[docs/WEB-SEARCH.md](docs/WEB-SEARCH.md): the engines, setting up Brave or
+SearXNG, the two search servers, and known issues.
 
-[Working modes](#working-modes) explains the privacy choices, and the sections
-under [What it does, area by area](#what-it-does-area-by-area) list the other
-settings and their alternatives.
+**Safety of the model's commands.**
+
+```bash
+local-claude status                         # which safeguards are on, and why the sandbox is not
+python3 hooks/egress_guard.py --show        # the guard's rules in effect (run in the repo folder)
+${EDITOR:-nano} ~/.local-claude/guard-domains.conf   # edit them: refuse, ask about, let through
+LOCAL_GUARD_DENY=default,example.org local-claude    # also refuse example.org, in this session
+LOCAL_GUARD_ALLOW=none local-claude         # ask before a command reaches any host at all
+LOCAL_GUARD_ALLOW='*' local-claude          # no questions about hosts; denied ones still refused
+local-claude --permission-mode acceptEdits  # edit files without asking; commands still ask
+LOCAL_SANDBOX=1 local-claude                # refuse to start without the sandbox
+LOCAL_SECRET_ENV=1 local-claude             # commands may use your SSH agent and tokens
+LOCAL_GUARD=0 local-claude                  # no egress guard
+```
+
+More in [docs/SECURITY.md](docs/SECURITY.md): each safeguard and what it
+misses, [changing the guard's rules](docs/SECURITY.md#changing-the-guards-lists),
+and [setting up the sandbox](docs/SECURITY.md#setting-up-the-sandbox), which
+on Ubuntu needs one step with sudo.
+
+**Combinations.**
+
+```bash
+# Stealth: nothing kept, no web, ask before any host
+LOCAL_STORAGE=none LOCAL_SEARCH=0 LOCAL_GUARD_ALLOW=none local-claude
+# Never ask: everything runs, but suspicious hosts, uploads and credential files are refused
+LOCAL_GUARD_ALLOW='*' local-claude --dangerously-skip-permissions
+```
+
+"Never ask" leaves the egress guard as the only check, and it reads just the
+text of a command. It refuses cloud metadata addresses, the domains on its
+deny list (Chinese, Russian, Iranian and Israeli ones), file-sharing and paste
+sites, uploads, `git push` and access to credential files. But a script the
+model writes and runs can still connect anywhere; only the sandbox stops that.
+Nothing asks before files are deleted or overwritten either, so keep work in
+git, and push yourself. More in [Privacy](#privacy), on what the stealth
+combination keeps and sends, and in
+[docs/SECURITY.md](docs/SECURITY.md#what-they-do-not-cover), on what the
+safeguards do not cover.
+
+**Model and speed.** These take effect when the server starts, so run
+`local-claude stop` first, when no other session uses it.
+
+```bash
+LOCAL_THINKING=0 local-claude               # no reasoning step: much faster turns, weaker answers
+local-claude bench --tune                   # measure the fastest split for your machine
+local-claude models                         # the models in ~/models, and downloads in progress
+LOCAL_MODEL_FILE=other.gguf local-claude    # another model from ~/models (restarts the server)
+```
+
+More in [docs/MODELS.md](docs/MODELS.md), on which model fits your machine and
+on vision, and in [docs/TUNING.md](docs/TUNING.md), on speed, memory and every
+server option.
+
+**Working in a project.**
+
+```bash
+local-claude -p "summarise this repository" </dev/null   # one answer, then exit
+local-claude init                           # syntax check after edits, your test before "done"
+local-claude attempts 3 "fix the tests"     # up to 3 tries until your test passes; sandbox only
+local-claude pin                            # keep this Claude Code version for local sessions
+```
+
+More in [docs/CLAUDE-CODE.md](docs/CLAUDE-CODE.md): the project checks,
+Claude Code versions, and how your own settings combine with the launcher's.
 
 ## Requirements
 
@@ -133,68 +178,28 @@ local-claude attempts N "task"    # best-of-N, gated on .claude/verify.sh
 local-claude pin [off|<binary>]   # keep the Claude Code version you checked
 ```
 
-## Working modes
+## Features and configuration
 
-Two choices decide how private a session is: what it keeps on your disk
-(`LOCAL_STORAGE`) and whether the model can reach the web (`LOCAL_SEARCH`).
-Everything else is the same in every mode: inference is local, nothing goes to
-Anthropic, and the safeguards are on.
-
-| What a session keeps | Web search on (default) | No web access (`LOCAL_SEARCH=0`) |
-|---|---|---|
-| **History, apart from your cloud sessions** (default) | **Default:** `local-claude`. Transcripts, prompt history and memory in `~/.local-claude/claude`; queries go to search engines | **Offline:** `LOCAL_SEARCH=0 local-claude`. History is kept; the model knows only your files and what it learned in training |
-| **Nothing** (`LOCAL_STORAGE=none`) | **Nothing kept:** `LOCAL_STORAGE=none local-claude`. No transcript, prompt history or memory, and no server log for a server it starts; searches still go out | **Stealth:** nothing kept and nothing sent, see below |
-| **History, shared with your cloud sessions** (`LOCAL_STORAGE=shared`) | `LOCAL_STORAGE=shared local-claude`. History in `~/.claude`, where cloud sessions can resume it and read its memory | `LOCAL_STORAGE=shared LOCAL_SEARCH=0 local-claude` |
-
-**Stealth: nothing kept, nothing sent.** For a session that leaves no trace and
-reaches nothing outside the machine without asking you:
+Every setting is an environment variable. Put it in front of the command for
+one session, or make it your default in `~/.bashrc`, as an `export` or as an
+alias for a combination you use often:
 
 ```bash
-local-claude stop        # only if no other session uses the server: a running server keeps its log setting
-LOCAL_STORAGE=none LOCAL_SEARCH=0 LOCAL_GUARD_ALLOW=none local-claude
-```
-
-`LOCAL_STORAGE=none` keeps no transcript, prompt history, memory or file
-snapshots, and a server the session starts keeps no log. `LOCAL_SEARCH=0` takes
-away the web tools, so no query or page request leaves, and Claude Code keeps no
-log of a search server. `LOCAL_GUARD_ALLOW=none` makes the egress guard ask
-before any command reaches any host, package indexes and GitHub included. What
-remains on disk is Claude Code's housekeeping file, which holds nothing of the
-conversation. Two limits remain: a command you approve can still use the
-network, and tools such as `pip` reach their own servers without naming them,
-so the guard does not see them; Claude Code asks before running any command it
-has not been allowed. What keeping nothing costs (no `/resume`, no `/rewind`,
-no memory between sessions) is in
-[docs/PRIVACY.md](docs/PRIVACY.md#what-keeping-nothing-costs).
-
-**Making a mode your default.** Settings are environment variables, so an alias
-or an `export` in `~/.bashrc` keeps a mode for good:
-
-```bash
-alias lc-private='LOCAL_STORAGE=none local-claude'
+export LOCAL_STORAGE=none     # keep nothing in every session
 alias lc-stealth='LOCAL_STORAGE=none LOCAL_SEARCH=0 LOCAL_GUARD_ALLOW=none local-claude'
-export LOCAL_STORAGE=none     # or keep nothing in every session
 ```
 
-Each mode combines with every other setting below, such as the search engines,
-the safeguards or the model.
-
-## Changing a setting
-
-Every setting is an environment variable: put it in front of the command for
-one run, or export it to make it your default. Each takes effect at one of two
-moments. **Session** settings are read every time you run `local-claude`.
-**Server** settings are read only when the model server starts, and a running
-server is reused unchanged, so close the sessions using it and run
-`local-claude stop` first. Anything you set yourself (a Claude Code variable, a
-key in a `settings.json`, a `--settings`) wins over the launcher's default
+A setting takes effect at one of two moments. **Session** settings are read
+every time you run `local-claude`. **Server** settings are read only when the
+model server starts, and a running server is reused unchanged, so close the
+sessions using it and run `local-claude stop` first. Anything you set yourself
+(a Claude Code variable, a key in a `settings.json`, a `--settings`) wins over
+the launcher's default
 ([how they combine](docs/CLAUDE-CODE.md#how-your-settings-combine-with-the-launchers)).
 `local-claude status` shows what the next session gets.
 
-## What it does, area by area
-
-Each area below says what local-claude does by default, lists the settings you
-are most likely to change and their alternatives, and links to the page with
+Each part below says what local-claude does by default, lists the settings you
+are most likely to change with their alternatives, and links to the page with
 the details and every option. How the programs fit together is in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -209,12 +214,32 @@ search, downloads you start, and what commands you approve reach.
 
 | Setting | Default | Other choices | When |
 |---|---|---|---|
-| `LOCAL_STORAGE` | `separate`: history kept apart | `none`: nothing of the conversation kept. `shared`: `~/.claude`, visible to cloud sessions | session |
+| `LOCAL_STORAGE` | `separate`: transcripts, prompt history and memory in `~/.local-claude/claude`, apart from your cloud sessions | `none`: nothing of the conversation kept. `shared`: `~/.claude`, where cloud sessions can resume it and read its memory | session |
 | `LOCAL_SERVER_LOG` | kept, with timings only | `0`: no server log (the default under `LOCAL_STORAGE=none`) | server |
 | `LOCAL_BACKGROUND_TRAFFIC`, `LOCAL_FEEDBACK`, `LOCAL_REMOTE` | off | `1` turns that part of Claude Code's traffic to Anthropic back on | session |
 
+**Nothing kept, nothing sent.** The strictest combination leaves no trace and
+reaches nothing outside the machine without asking you:
+
+```bash
+local-claude stop        # if no other session uses the server: a running one keeps its log setting
+LOCAL_STORAGE=none LOCAL_SEARCH=0 LOCAL_GUARD_ALLOW=none local-claude
+```
+
+`LOCAL_STORAGE=none` keeps no transcript, prompt history, memory or file
+snapshots, and a server the session starts keeps no log. `LOCAL_SEARCH=0` takes
+away the web tools, so no query or page request leaves, and Claude Code keeps no
+log of a search server. `LOCAL_GUARD_ALLOW=none` makes the egress guard ask
+before any command reaches any host, package indexes and GitHub included. What
+remains on disk is Claude Code's housekeeping file, which holds nothing of the
+conversation. Two limits remain: a command you approve can still use the
+network, and tools such as `pip` reach their own servers without naming them,
+so the guard does not see them; Claude Code asks before running any command it
+has not been allowed.
+
 Every file a session writes, every connection it makes, and what keeping
-nothing costs: [docs/PRIVACY.md](docs/PRIVACY.md).
+nothing costs (no `/resume`, no `/rewind`, no memory between sessions):
+[docs/PRIVACY.md](docs/PRIVACY.md).
 
 ### Web search
 
@@ -227,7 +252,7 @@ you name them, and against their terms.
 
 | Setting | Default | Other choices | When |
 |---|---|---|---|
-| `LOCAL_SEARCH` | on | `0`: no web access | session |
+| `LOCAL_SEARCH` | on | `0`: no web access; the model knows only your files and what it learned in training | session |
 | `SEARCH_BACKENDS` | `ddg,searxng,brave`, skipping those not set up | the engines to try, in order, e.g. `ddg` alone, or `google,ddg` with the lynx server | session |
 | `LOCAL_SEARCH_BACKEND` | `requests`: through Python | `lynx`: through the lynx text browser | session |
 
