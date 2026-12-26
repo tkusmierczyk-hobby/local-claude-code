@@ -4,7 +4,7 @@
 - permissions.deny: no Read or Edit of credential files and folders;
 - hooks: the egress guard (hooks/egress_guard.py) before shell commands and web
   fetches, and after them, to remember the hosts you approved; its record of
-  them cannot be edited (--approved-dir);
+  them (--approved-dir) and its file of domain lists cannot be edited;
 - sandbox: Claude Code's sandbox for shell commands, where the same credential
   paths and the agent sockets are unreadable, known-bad hosts are refused and
   the guard's allowed hosts need no prompt. With --attempts, only the hosts in
@@ -21,7 +21,8 @@ import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
-from egress_guard import allow_list, deny_list  # noqa: E402  (the guard's lists, for the sandbox too)
+import egress_guard  # noqa: E402  (the guard's domain lists, for the sandbox too)
+from egress_guard import allow_list, deny_list, domains_file  # noqa: E402
 
 # Credential files and folders under $HOME; a trailing "/" marks a folder.
 SECRETS = [".ssh/", ".netrc", ".aws/", ".config/gcloud/", ".azure/", ".kube/", ".docker/config.json",
@@ -67,15 +68,15 @@ def agent_dirs(agent_sock, runtime_dir):
 def denied_hosts(raw):
     hosts = []
     for d in deny_list(raw):
-        if "." in d:                     # Claude Code refuses "*.cn" as too broad; the guard covers those
-            hosts += [d, "*." + d]
+        if "." in d and "*" not in d:    # Claude Code refuses "*.cn" as too broad, and takes no
+            hosts += [d, "*." + d]       # patterns; the guard covers those
     return hosts + METADATA_HOSTS
 
 
 def allowed_hosts(raw):
     """The guard's allowed domains as the sandbox takes them; None when every host is."""
     allowed = allow_list(raw)
-    return None if allowed is None else [h for d in allowed if "." in d for h in (d, "*." + d)]
+    return None if allowed is None else [h for d in allowed if "." in d and "*" not in d for h in (d, "*." + d)]
 
 
 def build(a):
@@ -92,9 +93,10 @@ def build(a):
         hook = {"matcher": GUARD_MATCHER, "hooks": [{"type": "command", "command": shlex.quote(a.guard),
                                                      "timeout": 10}]}
         s["hooks"] = {e: [dict(hook)] for e in ("PreToolUse", "PostToolUse", "PostToolUseFailure")}
+        deny = s.setdefault("permissions", {}).setdefault("deny", [])
         if a.approved_dir:                   # the model must not approve hosts for you
-            s.setdefault("permissions", {}).setdefault("deny", []).append(
-                f"Edit({rule_path(a.approved_dir, home)}/**)")
+            deny.append(f"Edit({rule_path(a.approved_dir, home)}/**)")
+        deny.append(f"Edit({rule_path(os.path.abspath(domains_file()), home)})")   # nor change its rules
     if a.sandbox:
         sb = {"enabled": True,
               "failIfUnavailable": True,          # a broken sandbox stops the session, never runs without it
@@ -131,7 +133,11 @@ def main():
     p.add_argument("--approved-dir", default="", help="where the guard records the hosts you approved")
     p.add_argument("--agent-sock", default="", help="the SSH agent socket in use ($SSH_AUTH_SOCK)")
     p.add_argument("--runtime-dir", default=os.environ.get("XDG_RUNTIME_DIR", ""))
-    print(json.dumps(build(p.parse_args())))
+    a = p.parse_args()
+    if (a.guard or a.sandbox) and egress_guard.LISTS is None:   # both take their domains from it
+        sys.exit(f"[local-claude] the egress guard has no rules: {egress_guard.LISTS_ERROR}. "
+                 "Sessions do not start without them; LOCAL_GUARD=0 LOCAL_SANDBOX=0 runs one with neither.")
+    print(json.dumps(build(a)))
 
 
 if __name__ == "__main__":

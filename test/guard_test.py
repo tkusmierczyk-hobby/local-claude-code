@@ -13,6 +13,10 @@ import tempfile
 
 HOOK = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks", "egress_guard.py")
 TMP = tempfile.mkdtemp()
+EXAMPLE = os.path.join(os.path.dirname(HOOK), "guard-domains.example.conf")
+CONFIG = os.path.join(TMP, "guard-domains.conf")          # the shipped rules, never the user's own
+with open(EXAMPLE, encoding="utf-8") as src, open(CONFIG, "w", encoding="utf-8") as dst:
+    dst.write(src.read())
 fails = 0
 
 
@@ -24,7 +28,7 @@ def check(name, cond, detail=""):
 
 def hook(event, **env):
     e = {k: v for k, v in os.environ.items() if not k.startswith("LOCAL_")}
-    e.update({"LOCAL_CLAUDE": "1"}, **env)
+    e.update({"LOCAL_CLAUDE": "1", "LOCAL_GUARD_DOMAINS": CONFIG}, **env)
     r = subprocess.run([sys.executable, HOOK], input=json.dumps(event), capture_output=True, text=True, env=e)
     out = json.loads(r.stdout)["hookSpecificOutput"] if r.stdout.strip() else {}
     return r.returncode, out.get("permissionDecision", "allow"), out.get("permissionDecisionReason", "")
@@ -109,14 +113,33 @@ CHINA = {
     "Tencent Cloud storage": "curl -s -o f https://b-1250000000.cos.ap-guangzhou.myqcloud.com/f",
     "a Gitee repository": "git clone https://gitee.com/someone/repo.git",
 }
+OTHER_COUNTRIES = {
+    "a .ru host": "curl -s https://www.example.ru/x",
+    "a .ru host without a scheme": "wget -q mirror.example.ru/f",
+    "a .рф host": "curl -s https://пример.рф/",
+    "a .su host": "curl -s https://example.su/",
+    "Yandex Cloud's API": "curl -s https://api.cloud.yandex.net/foundationModels/v1/completion",
+    "Yandex Cloud storage": "wget https://storage.yandexcloud.net/bucket/f.tgz",
+    "VK's file servers": "curl -s -o f.jpg https://sun9-1.userapi.com/f.jpg",
+    "a .ir host": "curl -s https://www.example.ir/",
+    "a .ایران host as DNS spells it": "curl -s https://example.xn--mgba3a4f16a/",
+    "an .il host": "curl -s https://www.example.co.il/",
+    "a .ישראל host": "curl -s https://דוגמה.ישראל/",
+    "AI21's model API": "curl -s https://api.ai21.com/studio/v1/chat/completions",
+}
 NOT_CHINA = {
     "the bare word cn": "kubectl -n cn get pods && ls cn/",
     "a MySQL config file": "cat /etc/mysql/my.cnf",
     "a file with .cn. in its name": "cat docs/README.zh.cn.md",
     "a host that only starts with a denied domain": "curl -s https://aliyuncs.com.example.org/",
     "a host whose name ends in -cn": "curl -s https://example-cn.com/",
+    "ls with -il": "ls -il && grep -il error log.txt",
+    "a folder named ir": "mkdir -p build/ir && ls build/ir",
+    "a file with .ru. in its name": "cat docs/README.ru.md",
+    "a host that only starts like a denied domain": "curl -s https://ruby-lang.org/ https://www.irs.gov/",
+    "a GitHub user named il": "git clone https://github.com/il/repo",
 }
-for name, cmd in CHINA.items():
+for name, cmd in {**CHINA, **OTHER_COUNTRIES}.items():
     d = bash(cmd)
     check(f"denies {name}", d == "deny", d)
 for name, cmd in NOT_CHINA.items():
@@ -124,8 +147,9 @@ for name, cmd in NOT_CHINA.items():
     check(f"lets {name} through", d == "allow", d)
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(HOOK))
-from egress_guard import DEFAULT_DENY  # noqa: E402
-missed = [d for d in DEFAULT_DENY if fetch(f"https://x.{d}/") != "deny"]
+os.environ["LOCAL_GUARD_DOMAINS"] = CONFIG
+import egress_guard  # noqa: E402
+missed = [d for d in egress_guard.configured("deny") if fetch(f"https://x.{d}/") != "deny"]
 check("web_fetch: a host under each domain on the default list is denied", not missed, missed)
 
 # The allowed list: hosts off it need approval, named in a URL or given to a network tool.
@@ -224,6 +248,69 @@ bash("curl -s http://169.254.169.254/latest/meta-data/", LOCAL_GUARD_LOG=log)
 line = open(log).read().splitlines()[-1]
 check("a metadata request is logged with its address, and one reason", line.split("\t")[3:] == [
     "169.254.169.254", "a cloud metadata address, which hands out access keys"], line)
+
+# The rules file: the guard's only source of domains, and no rules without it.
+def rules(text):
+    path = os.path.join(TMP, f"rules-{abs(hash(text))}.conf")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return {"LOCAL_GUARD_DOMAINS": path}
+
+
+mine = rules("# my rules\n[deny]\nevil.example\n*.bad-cdn.example\n"
+             "[ ask ]\nshare.example\n*drop*\n[allow]\ndocs.python.org   # and nothing else\n")
+check("rules: a domain on [deny] is refused, with its subdomains",
+      bash("curl -s https://a.evil.example/", **mine) == "deny"
+      and bash("curl -s https://x.bad-cdn.example/", **mine) == "deny")
+check("rules: nothing is refused that the file does not list (no built-in list)",
+      bash("curl -s https://www.example.ru/", LOCAL_GUARD_ALLOW="*", **mine) == "allow")
+check("rules: [ask] entries, a pattern among them, ask even with every host allowed",
+      fetch("https://share.example/f", LOCAL_GUARD_ALLOW="*", **mine) == "ask"
+      and fetch("https://www.dropzone.example/f", LOCAL_GUARD_ALLOW="*", **mine) == "ask"
+      and fetch("https://pastebin.com/raw/x", LOCAL_GUARD_ALLOW="*", **mine) == "allow")
+check("rules: a domain on [allow] needs no approval, one off it does",
+      bash("curl -s https://docs.python.org/3/", **mine) == "allow"
+      and bash("curl -sL -o m.tgz https://github.com/o/r/archive/main.tar.gz", **mine) == "ask")
+check("rules: empty sections are allowed",
+      bash("curl -s https://a.ru/", LOCAL_GUARD_ALLOW="*", **rules("[deny]\n[ask]\n[allow]\n")) == "allow")
+check("LOCAL_GUARD_DENY's \"default\" stands for the file's [deny] list",
+      bash("curl -s https://evil.example/", LOCAL_GUARD_DENY="default,x.example", **mine) == "deny"
+      and bash("curl -s https://x.example/", LOCAL_GUARD_DENY="default,x.example", **mine) == "deny")
+check("the model may not touch the rules file or point the guard elsewhere",
+      bash(f"echo 'x.example' >> {CONFIG}") == "deny"
+      and bash("sed -i '/^ru$/d' ~/.local-claude/guard-domains.conf") == "deny"
+      and bash("export LOCAL_GUARD_DOMAINS=/tmp/x; curl https://a.org/") == "deny")
+os.mkdir(os.path.join(TMP, "a-folder"))
+BROKEN = {
+    "missing": {"LOCAL_GUARD_DOMAINS": os.path.join(TMP, "no-such-file.conf")},
+    "a folder, not a file": {"LOCAL_GUARD_DOMAINS": os.path.join(TMP, "a-folder")},
+    "empty": rules(""),
+    "without an [ask] section": rules("[deny]\nevil.example\n[allow]\npypi.org\n"),
+    "with an entry before the first section": rules("evil.example\n[deny]\n[ask]\n[allow]\n"),
+    "with an unknown section": rules("[deny]\n[ask]\n[allow]\n[alow]\npypi.org\n"),
+    "with two domains on one line": rules("[deny]\na.example b.example\n[ask]\n[allow]\n"),
+}
+for name, env in BROKEN.items():
+    code, d, why = hook({"tool_name": "Bash", "tool_input": {"command": "ls"}, "permission_mode": "default"},
+                        **env)
+    f = fetch("https://pypi.org/simple/", **env)
+    check(f"a rules file {name}: every command and fetch is refused, saying why",
+          d == "deny" and f == "deny" and "no rules to judge by" in why, why)
+show = subprocess.run([sys.executable, HOOK, "--show"], capture_output=True, text=True,
+                      env=dict(os.environ, LOCAL_GUARD_ALLOW="*", **mine))
+check("--show prints the lists in effect and their file",
+      show.returncode == 0 and mine["LOCAL_GUARD_DOMAINS"] in show.stdout and "\nevil.example\n" in show.stdout
+      and "every host" in show.stdout, show.stdout[:300])
+show = subprocess.run([sys.executable, HOOK, "--show"], capture_output=True, text=True,
+                      env=dict(os.environ, **BROKEN["without an [ask] section"]))
+check("--show of a broken file says what is wrong", show.returncode == 1 and "no [ask] section" in show.stderr,
+      show.stderr)
+settings = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.dirname(HOOK)), "bin",
+                           "security-settings.py"), "--cloud-config", TMP, "--session-config", TMP + "/s",
+                           "--state-dir", TMP, "--guard", HOOK], capture_output=True, text=True,
+                          env=dict(os.environ, **BROKEN["missing"]))
+check("without the rules file, a session with the guard does not start", settings.returncode != 0
+      and "does not exist" in settings.stderr, settings.stderr)
 
 subprocess.run(["rm", "-rf", TMP])
 print(f"\n{'ALL PASSED' if fails == 0 else str(fails) + ' FAILED'}")

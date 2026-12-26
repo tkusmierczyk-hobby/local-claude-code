@@ -31,7 +31,7 @@ claude  (Claude Code) ── Anthropic's API, on 127.0.0.1:8080 ────┘
 | Inference server | llama.cpp's `llama-server`, installed by `install.sh` | Runs the model and answers Claude Code's requests in Anthropic's API format | [MODELS.md](MODELS.md), [TUNING.md](TUNING.md) |
 | Claude Code | `claude`, installed separately; the pinned copy if you ran `local-claude pin` | The agent itself: tools, permissions, hooks, subagents, transcripts | [CLAUDE-CODE.md](CLAUDE-CODE.md), [PRIVACY.md](PRIVACY.md) |
 | Search server | `mcp/search_server.py` or `mcp/search_server_lynx.py`, sharing `mcp/search_common.py`; `mcp/search_chromium.py` for Google and Bing | Gives the model `web_search` and `web_fetch` | [WEB-SEARCH.md](WEB-SEARCH.md) |
-| Egress guard | `hooks/egress_guard.py` | Refuses or asks about network access in commands and web fetches | [SECURITY.md](SECURITY.md) |
+| Egress guard | `hooks/egress_guard.py`, its rules about domains in `~/.local-claude/guard-domains.conf` | Refuses or asks about network access in commands and web fetches | [SECURITY.md](SECURITY.md) |
 | Safeguard settings | `bin/security-settings.py` | Writes the deny rules, the guard and the sandbox into a session's settings | [SECURITY.md](SECURITY.md) |
 | Project hooks | `hooks/syntax_check.sh`, `hooks/verify_on_stop.sh` | Feed syntax errors and failing checks back to the model, in projects set up with `local-claude init` | [CLAUDE-CODE.md](CLAUDE-CODE.md#checks-on-the-models-work) |
 | Installer and helpers | `install.sh`, `bin/` | Install llama.cpp, download and tune models, patch chat templates | [below](#the-installer-and-the-helper-scripts), [INSTALL.md](INSTALL.md) |

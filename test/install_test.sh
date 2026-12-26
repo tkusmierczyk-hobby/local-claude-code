@@ -82,6 +82,13 @@ install --backend vulkan --no-switch
 [ "$RC" = 0 ] && [ "$(running)" = "version: 9000 (vulkan)" ]
 check "--no-switch with no build in use yet still sets one up" $?
 
+cmp -s "$HERE/hooks/guard-domains.example.conf" "$ROOT/state/guard-domains.conf"
+FIRST=$?
+printf '[deny]\nmine.example\n' > "$ROOT/state/guard-domains.conf"
+install
+[ "$FIRST" = 0 ] && [ "$RC" = 0 ] && [ "$(cat "$ROOT/state/guard-domains.conf")" = "$(printf '[deny]\nmine.example')" ]
+check "the guard's rules file is written once, then kept as you edit it" $?
+
 rm -rf "$ROOT/prefix" "$ROOT/state"
 LOCAL_SEARCH_BACKEND=links install
 [ "$RC" != 0 ] && echo "$OUT" | grep -q "unknown LOCAL_SEARCH_BACKEND=links" && [ ! -e "$ROOT/prefix/current" ]

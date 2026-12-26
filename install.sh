@@ -250,6 +250,11 @@ LOCAL_THREADS=$HW_THREADS
 LOCAL_BACKEND_KIND=$HW_BACKEND
 ENVEOF
 info "defaults  ctx=$REC_CTX ubatch=$REC_UBATCH threads=$HW_THREADS"
+# The egress guard's rules about domains, its only source of them; never overwritten.
+if [ ! -e "$STATE_DIR/guard-domains.conf" ]; then
+  cp "$HERE/hooks/guard-domains.example.conf" "$STATE_DIR/guard-domains.conf"
+  info "guard     its rules about domains are in $STATE_DIR/guard-domains.conf"
+fi
 
 # ---- 5. put the launcher on PATH --------------------------------------------
 say "5/6  Linking the launcher"

@@ -15,7 +15,7 @@ has these safeguards, all on by default and each with its own switch:
 | Safeguard | What it does | Switch: default → other |
 |---|---|---|
 | Deny rules on credential files | Claude Code's tools, and simple reads in commands such as `cat`, cannot open `~/.ssh`, `~/.netrc`, cloud and token files, browser profiles or `~/.claude` | `LOCAL_DENY_SECRETS`: `1` → `0` |
-| Egress guard | A hook that reads every command and web fetch first. It refuses cloud metadata addresses and denied domains (Chinese services and `.cn`), and asks you before uploads and before any host outside a short list (package indexes, GitHub, Hugging Face); a yes holds for the session | `LOCAL_GUARD`: `1` → `0`. `LOCAL_GUARD_ALLOW` and `LOCAL_GUARD_DENY` change the lists |
+| Egress guard | A hook that reads every command and web fetch first. It refuses cloud metadata addresses and denied domains (the `.cn`, `.ru`, `.ir` and `.il` domains, Chinese services, and Russian and Israeli ones under other names), and asks you before uploads and before any host outside a short list (package indexes, GitHub, Hugging Face); a yes holds for the session | `LOCAL_GUARD`: `1` → `0`. Its lists of domains: `~/.local-claude/guard-domains.conf` |
 | Sandbox | Shell commands write only in the project and the temp folder, cannot see credential files whatever program reads them, and reach hosts under the same rules as the guard | `LOCAL_SANDBOX`: `auto`, on when it can run here → `1` required, `0` off |
 | No keys in the environment | The SSH agent and variables named like a key are removed, so commands cannot use them | `LOCAL_SECRET_ENV`: `0` → `1` keeps them |
 | `attempts` only in the sandbox | Unattended runs, where nobody approves commands, reach only the hosts you list | `LOCAL_ATTEMPTS_DOMAINS`: none |
@@ -50,24 +50,27 @@ cannot, since it may come with a cloned repository.
      its login file is denied.
 2. **The egress guard** (`LOCAL_GUARD`, `hooks/egress_guard.py`) checks every
    shell command and web fetch before it runs.
-   - It **refuses** cloud metadata addresses and the domains in
-     `LOCAL_GUARD_DENY`. By default these are Chinese services where data or
-     keys would land: the Alibaba, Tencent, Huawei, Baidu and ByteDance
-     clouds, cloud drives, Gitee and model APIs. Also mirrors that models copy
-     from Chinese tutorials (`hf-mirror.com`, `npmmirror.com`, pip mirrors
-     under `.cn`), and the whole `.cn` domain. The list is `DEFAULT_DENY` in
-     `hooks/egress_guard.py`; `LOCAL_GUARD_DENY=default,example.com` adds to
-     it. The sandbox refuses the same domains, except bare `.cn`, which Claude
-     Code rejects as too broad.
-   - It **asks you** before any host outside `LOCAL_GUARD_ALLOW`, whatever
-     country it is in. By default the list holds where code, packages and
+   - It **refuses** cloud metadata addresses and the domains on its deny
+     list ([Changing the lists](#changing-the-guards-lists)). By default these
+     are the country domains of China,
+     Russia, Iran and Israel (`.cn`, `.ru`, `.su`, `.рф`, `.ir`, `.il`, and
+     their spellings in other scripts), and services of those countries that
+     sit under other names. For China, these are services where data or keys
+     would land: the Alibaba, Tencent, Huawei, Baidu and ByteDance clouds,
+     cloud drives, Gitee and model APIs, and mirrors that models copy from
+     Chinese tutorials (`hf-mirror.com`, `npmmirror.com`). For Russia, Yandex
+     (its cloud, storage and APIs) and VK; for Israel, AI21's model API. The
+     sandbox refuses the same domains, except the bare country domains, which Claude Code rejects
+     as too broad. A file or attribute named like such a host is refused as
+     well, for example Ruby's `config.ru` or `mod.ir` in a one-line script.
+   - It **asks you** before any host off its allow list, whatever country it
+     is in. By default the list holds where code, packages and
      models come from: PyPI, PyTorch, conda, npm, GitHub and Hugging Face.
      Fetching from them shows them your address and what you fetch, nothing
      more; sending them anything still asks (below). This machine
      (`localhost`, `127.0.0.1`) is never asked about. The guard sees hosts in
      URLs and in the arguments of network tools (`wget example.org/f`, `dig`,
-     `ping`, `git clone git@host:repo`). `default,docs.python.org` adds to the
-     list, `none` empties it, `*` turns it off.
+     `ping`, `git clone git@host:repo`).
    - **A host you approve stays approved for the rest of the session.** The
      guard runs again after each call: if it had asked about hosts and the
      call ran, you said yes, so it notes those hosts in a file for that
@@ -79,11 +82,13 @@ cannot, since it may come with a cloned repository.
      - uploads, POST/PUT, `git push`, `ssh`/`scp` and raw sockets;
      - credential paths, and keys or tokens put into a request;
      - commands that turn off certificate checks, and `unshare`/`nsenter`;
-     - file-sharing and request-capture services;
+     - file-sharing, paste and request-capture services (its ask list), every
+       time, even when every host is let through;
      - URLs that carry a long encoded value.
    - Where nobody can answer, as in `attempts`, asking becomes refusing.
    - It keeps a log, `~/.local-claude/guard.log`: the time, decision, tool, host
      and reason, never the command.
+
 3. **The sandbox** (`LOCAL_SANDBOX`). Shell commands run in Claude Code's
    sandbox (bubblewrap with a network proxy):
    - They write only inside the project and the temp folder (`$TMPDIR`).
@@ -129,15 +134,51 @@ These were in place before:
 - On Ubuntu 24.04 and later, AppArmor stops unprivileged user namespaces, so
   the `unshare` trick fails.
 
+### Changing the guard's lists
+
+All of the guard's rules about domains are in one file,
+`~/.local-claude/guard-domains.conf`, in three sections:
+
+```
+[deny]           # refused outright, even if you would approve
+cn
+ru
+deepseek.com     # with its subdomains, e.g. api.deepseek.com
+
+[ask]            # asked about every time, even when every host is let through
+*pastebin*       # an entry with "*" is a pattern for the whole host name
+
+[allow]          # reached without asking
+pypi.org
+github.com
+```
+
+`install.sh` creates the file as a copy of `hooks/guard-domains.example.conf`,
+with a comment on why each group of entries is there, and never overwrites
+it. A later update of local-claude therefore leaves your rules alone; compare
+your file with the example to see what an update would add.
+
+There are no built-in lists. If the file is missing, or has an error (a
+missing section, an unknown one, an entry outside a section, two domains on
+one line), the guard refuses every command and web fetch and says why, and
+new sessions do not start. Changes take effect at the next command in every
+session; the sandbox takes them when a session starts.
+`python3 hooks/egress_guard.py --show` prints the lists in effect, or what is
+wrong with the file. Sessions can neither edit the file nor name it in a
+command, so the model cannot loosen its own guard. For one session,
+`LOCAL_GUARD_DENY` and `LOCAL_GUARD_ALLOW` replace a list, where `default`
+stands for the file's list ([Options](#options)).
+
 ## What they do not cover
 
 - **Hosts a tool picks itself are not seen by the guard.** `pip install`,
   `conda`, `ollama pull` and the like reach their own servers without naming
   them in the command. Neither are host names without a dot, such as an
   `ssh` alias.
-- **A list of domains is not a country filter.** A server in China can sit
-  under any other name or a bare IP address, and the guard does not look up
-  where an address is.
+- **A list of domains is not a country filter.** A server in China, Russia,
+  Iran or Israel can sit under any other name (many Israeli companies use
+  `.com`) or a bare IP address, and the guard does not look up where an
+  address is.
 - **Without the sandbox, the deny rules see only Claude Code's own tools and
   simple commands** such as `cat`. A program that opens the file itself,
   e.g. `python3 -c 'print(open(".../.netrc").read())'`, is not checked by
@@ -253,8 +294,9 @@ Every option here applies to each session.
 | Permission mode | manual (`default`): Claude Code asks before edits and commands it has not been allowed | Shift+Tab during a session; `--permission-mode acceptEdits` or `plan` for one session; `permissions.defaultMode` in your user settings or a `--settings`, not in a project's file. Not auto mode, whose safety check needs Anthropic's servers ([CLAUDE-CODE.md](CLAUDE-CODE.md#permission-mode)) |
 | `LOCAL_SANDBOX` | `auto`: shell commands run in Claude Code's sandbox if it can run here (bubblewrap, socat, and on Ubuntu an AppArmor profile); otherwise each session start says why it is off | `1`: a session does not start without it. `0`: off. A sandbox that is on but fails to start stops the session rather than running commands without it |
 | `LOCAL_GUARD` | `1`: the egress guard checks every command and web fetch | `0`: no guard |
-| `LOCAL_GUARD_DENY` | `default`: Chinese clouds, drives, code hosting, mirrors and model APIs, and `.cn` (`DEFAULT_DENY` in `hooks/egress_guard.py`) | domains, comma-separated, with their subdomains, refused by the guard and the sandbox: `default,example.com` adds to the list, a list without `default` replaces it |
-| `LOCAL_GUARD_ALLOW` | `default`: PyPI, PyTorch, conda, npm, GitHub and Hugging Face are reached without asking; any other host is asked about, and a yes holds for the session | `default,example.com` adds to the list; `none`: ask about every host but this machine; `*`: never ask. The sandbox reaches the same hosts without a prompt |
+| `LOCAL_GUARD_DOMAINS` | `~/.local-claude/guard-domains.conf`: the guard's rules about domains, its only source of them ([Changing the lists](#changing-the-guards-lists)) | another file. Missing or wrong, it makes the guard refuse every command and fetch, and a session does not start (unless `LOCAL_GUARD=0` and `LOCAL_SANDBOX=0`) |
+| `LOCAL_GUARD_DENY` | `default`: the file's `[deny]` list, shipped with the `.cn`, `.ru`, `.su`, `.рф`, `.ir` and `.il` domains; Chinese clouds, drives, code hosting, mirrors and model APIs; Yandex, VK and AI21 | domains, comma-separated, with their subdomains, refused by the guard and the sandbox in this session: `default,example.com` adds to the list, a list without `default` replaces it |
+| `LOCAL_GUARD_ALLOW` | `default`: the file's `[allow]` list, shipped with PyPI, PyTorch, conda, npm, GitHub and Hugging Face are reached without asking; any other host is asked about, and a yes holds for the session | for this session: `default,example.com` adds to the list; `none`: ask about every host but this machine; `*`: never ask. The sandbox reaches the same hosts without a prompt |
 | `LOCAL_GUARD_APPROVED` | `~/.local-claude/guard-approved`, a file per session with host names only; under `LOCAL_STORAGE=none` `$XDG_RUNTIME_DIR/local-claude/guard-approved`, in memory and cleared at logout | another folder; empty: nothing is noted, so the guard asks every time |
 | `LOCAL_GUARD_LOG` | `~/.local-claude/guard.log`: one line per refused or questioned call, with time, decision, tool, host and reason, never the command; none under `LOCAL_STORAGE=none` | another file; empty: no log |
 | `LOCAL_DENY_SECRETS` | `1`: no reading or editing `~/.ssh`, `~/.netrc`, cloud and Hugging Face tokens, `~/.gnupg`, browser profiles, `~/.claude` (only its login under `LOCAL_STORAGE=shared`), the Brave key, `~/.local-claude/endpoints/` | `0`: allowed |

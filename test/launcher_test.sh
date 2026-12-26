@@ -33,7 +33,8 @@ unset LOCAL_MODEL_FILE LOCAL_NCMOE LOCAL_UBATCH LOCAL_TEMPLATE LOCAL_DEVICE LOCA
 # and the launcher's own exports and the backend choices, in case the suite is
 # run from inside a local session or a shell that sets them
 unset LOCAL_SEARCH_BACKEND SEARCH_BACKENDS LOCAL_SEARCH_CONFIG LYNX_BIN CHROMIUM_BIN \
-      LOCAL_GUARD_APPROVED LOCAL_GUARD_LOG SEARCH_BRAVE_KEY_FILE ENABLE_TOOL_SEARCH
+      LOCAL_GUARD_APPROVED LOCAL_GUARD_LOG SEARCH_BRAVE_KEY_FILE ENABLE_TOOL_SEARCH LOCAL_GUARD_DOMAINS
+cp "$HERE/hooks/guard-domains.example.conf" "$ROOT/state/guard-domains.conf"   # the guard's rules, as installed
 
 # ---- stand-ins -----------------------------------------------------------------
 for tool in pgrep pkill; do
@@ -609,6 +610,13 @@ check "safeguards: remote endpoints' tokens (state/endpoints) are denied too" $?
 has "$(sess)" 'all(s["hooks"][e][0]["hooks"][0]["command"].endswith("egress_guard.py") for e in ("PreToolUse", "PostToolUse", "PostToolUseFailure")) and any(r.startswith("Edit(") and r.endswith("/state/guard-approved/**)") for r in s["permissions"]["deny"])' \
   && grep -qx "LOCAL_GUARD_APPROVED=$ROOT/state/guard-approved" "$ROOT/claude-env"
 check "safeguards: the guard also runs after each call, to remember hosts you approved, in a record the model cannot edit" $?
+has "$(sess)" 'any(r.startswith("Edit(") and r.endswith("/state/guard-domains.conf)") for r in s["permissions"]["deny"])'
+check "safeguards: the model cannot edit the guard's rules file" $?
+mv "$ROOT/state/guard-domains.conf" "$ROOT/state/guard-domains.away"
+[ -z "$(sess)" ] && grep -q "egress guard has no rules: .*guard-domains.conf does not exist" "$ROOT/sess-err" \
+  && [ -n "$(sess LOCAL_GUARD=0 LOCAL_SANDBOX=0)" ]
+check "safeguards: without the guard's rules file a session does not start, unless guard and sandbox are off" $?
+mv "$ROOT/state/guard-domains.away" "$ROOT/state/guard-domains.conf"
 sess LOCAL_STORAGE=none XDG_RUNTIME_DIR="$ROOT/run" >/dev/null
 grep -qx "LOCAL_GUARD_APPROVED=$ROOT/run/local-claude/guard-approved" "$ROOT/claude-env"
 check "safeguards: under LOCAL_STORAGE=none the approved hosts are kept in memory (XDG_RUNTIME_DIR)" $?
