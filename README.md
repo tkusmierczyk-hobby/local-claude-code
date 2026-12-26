@@ -38,8 +38,8 @@ LOCAL_STORAGE=shared local-claude           # history in ~/.claude, shared with 
 LOCAL_SEARCH=0 local-claude                 # no web access at all
 SEARCH_BACKENDS=ddg local-claude            # DuckDuckGo only, no other engine
 LOCAL_SEARCH_BACKEND=lynx local-claude      # search through the lynx text browser (needs lynx)
-LOCAL_SEARCH_BACKEND=lynx SEARCH_BACKENDS=bing,ddg local-claude    # Bing first (needs lynx, Chromium)
-LOCAL_SEARCH_BACKEND=lynx SEARCH_BACKENDS=google,ddg local-claude  # Google first (needs lynx, Chromium)
+LOCAL_SEARCH_BACKEND=lynx SEARCH_BACKENDS=bing,ddg local-claude    # Bing first (lynx + Chromium)
+LOCAL_SEARCH_BACKEND=lynx SEARCH_BACKENDS=google,ddg local-claude  # Google first (lynx + Chromium)
 
 # Safety of the model's commands
 local-claude status                         # which safeguards are on, and why the sandbox is not
@@ -48,6 +48,9 @@ local-claude --permission-mode acceptEdits  # edit files without asking; command
 
 # All of it: nothing kept, no web, ask before any host ("stealth", see Working modes)
 LOCAL_STORAGE=none LOCAL_SEARCH=0 LOCAL_GUARD_ALLOW=none local-claude
+
+# Never ask: everything runs, but suspicious hosts, uploads and credential files are refused
+LOCAL_GUARD_ALLOW='*' local-claude --dangerously-skip-permissions
 
 # Model and speed: these apply when the server starts, so run `local-claude stop` first
 LOCAL_THINKING=0 local-claude               # no reasoning step: much faster turns, weaker answers
@@ -63,6 +66,15 @@ Each gets at most one search per 15 seconds, and a CAPTCHA pauses it for half
 an hour, while DuckDuckGo, next in the list, answers instead. In tests here
 Bing answered and Google showed a CAPTCHA
 ([details](docs/WEB-SEARCH.md#search-engines)).
+"Never ask" leaves the egress guard as the only check, and it reads just the
+text of a command. It refuses cloud metadata addresses, denied domains (Chinese,
+Russian, Iranian and Israeli; change them in `~/.local-claude/guard-domains.conf`),
+file-sharing and paste sites, uploads, `git push` and access to credential
+files, but a script the model writes and runs can
+still connect anywhere; only the [sandbox](docs/SECURITY.md#setting-up-the-sandbox) stops
+that. Nothing asks before files are deleted or overwritten either, so keep work
+in git, and push yourself.
+
 [Working modes](#working-modes) explains the privacy choices, and the sections
 under [What it does, area by area](#what-it-does-area-by-area) list the other
 settings and their alternatives.
@@ -235,7 +247,7 @@ and no keys or SSH agent in its environment.
 |---|---|---|---|
 | Permission mode | manual: Claude Code asks before edits and commands | Shift+Tab, or `--permission-mode acceptEdits` | session |
 | `LOCAL_SANDBOX` | `auto`: on if it can run here | `1`: required. `0`: off | session |
-| `LOCAL_GUARD` | on | `0`: off. `LOCAL_GUARD_ALLOW` (`none`, `*`, more hosts) and `LOCAL_GUARD_DENY` change its lists | session |
+| `LOCAL_GUARD` | on | `0`: off. Its rules, which domains to refuse, always ask about, or reach without asking, are all in `~/.local-claude/guard-domains.conf`; without that file every command is refused. For one session: `LOCAL_GUARD_ALLOW` (`none`, `*`) | session |
 | `LOCAL_DENY_SECRETS` | on | `0`: the model may read credential files | session |
 | `LOCAL_SECRET_ENV` | off: no SSH agent or tokens for commands | `1`: kept | session |
 
