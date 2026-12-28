@@ -8,7 +8,11 @@
 - sandbox: Claude Code's sandbox for shell commands, where the same credential
   paths and the agent sockets are unreadable, known-bad hosts are refused and
   the guard's allowed hosts need no prompt. With --attempts, only the hosts in
-  --domains are reachable, since nobody is there to answer a prompt.
+  --domains are reachable, since nobody is there to answer a prompt;
+- hooks, again: hooks/pdf_pages.py before Read, which turns reading a PDF whole,
+  which would reach the model empty, into a hint to use pages or pdftotext
+  (docs/IMAGES.md). Not a safeguard of the machine but of the answers; it comes
+  here because this is where the session's hooks are built.
 
 The launcher merges this with its other defaults and the user's own settings.
 Why each part exists: docs/SECURITY.md.
@@ -20,7 +24,8 @@ import shlex
 import sys
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
+HOOKS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks")
+sys.path.insert(0, HOOKS)
 import egress_guard  # noqa: E402  (the guard's domain lists, for the sandbox too)
 from egress_guard import allow_list, deny_list, domains_file  # noqa: E402
 
@@ -113,6 +118,9 @@ def build(a):
         elif allowed_hosts(a.allow_hosts):
             sb["network"]["allowedDomains"] = allowed_hosts(a.allow_hosts)
         s["sandbox"] = sb
+    if a.pdf_hook:
+        s.setdefault("hooks", {}).setdefault("PreToolUse", []).append(
+            {"matcher": "Read", "hooks": [{"type": "command", "command": shlex.quote(a.pdf_hook), "timeout": 10}]})
     return s
 
 
@@ -133,6 +141,9 @@ def main():
     p.add_argument("--approved-dir", default="", help="where the guard records the hosts you approved")
     p.add_argument("--agent-sock", default="", help="the SSH agent socket in use ($SSH_AUTH_SOCK)")
     p.add_argument("--runtime-dir", default=os.environ.get("XDG_RUNTIME_DIR", ""))
+    p.add_argument("--pdf-hook", default="" if os.environ.get("LOCAL_PDF_PAGES") == "0"
+                   else os.path.join(HOOKS, "pdf_pages.py"),
+                   help="path of the hook that refuses whole-PDF reads; empty = none (LOCAL_PDF_PAGES=0)")
     a = p.parse_args()
     if (a.guard or a.sandbox) and egress_guard.LISTS is None:   # both take their domains from it
         sys.exit(f"[local-claude] the egress guard has no rules: {egress_guard.LISTS_ERROR}. "

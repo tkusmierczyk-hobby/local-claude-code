@@ -123,7 +123,7 @@ local-claude status                         # "vision: on" once the server has l
 ```
 
 More in [docs/IMAGES.md](docs/IMAGES.md): what the model reads well and what it
-misreads, why a PDF must be read by pages, and what an image costs.
+misreads, why a PDF is read by pages, and what an image costs.
 
 **Working in a project.**
 
@@ -320,9 +320,10 @@ arithmetic: [docs/MOE-OFFLOAD.md](docs/MOE-OFFLOAD.md).
 
 With its vision part, a separate 0.9 GB download, the model reads screenshots,
 photos, charts and PDF pages, the text in them included. Each image costs about
-1,000 tokens of context and 20 seconds of encoding on the processor. A PDF must
-be read by pages ("read pages 1–3 of report.pdf"), which turns them into
-images: read whole, a short PDF reaches the model empty. Fine print in a 4K
+1,000 tokens of context and 20 seconds of encoding on the processor. A PDF is
+read by pages ("read pages 1–3 of report.pdf"), which turns them into images,
+or as text with `pdftotext`; a whole read, which the server would drop, is
+refused with that hint. Fine print in a 4K
 screenshot is misread without warning, so show a window or a crop. The model
 does not draw images, hear audio or watch video.
 

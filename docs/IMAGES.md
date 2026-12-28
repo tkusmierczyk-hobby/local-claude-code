@@ -21,9 +21,8 @@ Not everything with a picture in it gets through:
 | You show it | What the model gets |
 |---|---|
 | a PNG, JPEG, GIF or WebP file, or a pasted image | the image, scaled to about one megapixel. Of a GIF, the first frame |
-| a PDF of up to 10 pages, read whole | **only its file name and size.** The server drops the PDF without an error, and the model may make up what it says. Name pages instead |
+| a PDF read whole | a refusal that tells it to use `pdftotext` or pages. Without that check it would get only the PDF's name and size, as the server drops the PDF without an error |
 | PDF pages, named: "read pages 1–3 of report.pdf" | each page as an image, at most 20 per read |
-| a PDF of more than 10 pages, read whole | an error asking for pages, so the model can read it by pages |
 | a BMP or TIFF file | refused as a binary file. Convert it to PNG first |
 | an SVG file | its XML source, not the picture |
 | the plots in a Jupyter notebook | left out. Save the figure as a PNG |
@@ -156,15 +155,19 @@ anything smaller than about 16 pixels is lost. For fine print:
 
 ## PDFs
 
-A PDF read without naming pages reaches the model empty. Claude Code sends it as
-a PDF document, which Anthropic's own models read directly; llama-server does
-not know that kind of content and drops it without an error. So the model gets
-only a line such as `PDF file read: report.pdf (9.6KB)`. It may say that it
-cannot see the content, or it may invent it. This happens with PDFs of up to 10
-pages; for longer ones Claude Code refuses a whole read and asks for pages,
-which works.
+A PDF read without naming pages would reach the model empty. Claude Code sends
+it as a PDF document, which Anthropic's own models read directly; llama-server
+does not know that kind of content and drops it without an error. The model
+would get only a line such as `PDF file read: report.pdf (9.6KB)`, and could
+say that it cannot see the content, or invent it. (Claude Code itself refuses
+to read a PDF of more than 10 pages whole, so this concerns the shorter ones.)
 
-Two ways work:
+So local sessions check each Read before it runs (`hooks/pdf_pages.py`): a PDF
+read whole is refused, and the refusal tells the model what works instead. It
+shows in the session as `PreToolUse:Read hook error: local-claude: a PDF read
+whole reaches this local model empty…`; that is the check, not a fault. In a
+test session the model went straight on to `pdftotext` and answered from the
+text. The two ways that work:
 
 - **Pages as images.** Ask for pages: "read pages 1–3 of report.pdf". Claude
   Code renders each page with `pdftoppm` (part of poppler-utils) at about 100
@@ -175,9 +178,8 @@ Two ways work:
   poppler-utils) gives the exact text in a second, with no encoding. Ask the
   model to use it.
 
-A line in `~/.local-claude/CLAUDE.md`, the instructions every local session
-reads, makes this a habit: "Never read a PDF whole. Use pdftotext for its text,
-or read it by pages to see them."
+`LOCAL_PDF_PAGES=0` turns the check off, for a server that can read PDF
+documents.
 
 ## Other formats and media
 
@@ -223,4 +225,5 @@ model has seen is stored in full in the session's transcript under
 |---|---|---|---|
 | `LOCAL_MMPROJ` | the one `mmproj*.gguf` in `~/models` whose metadata names the model | a path, or a file name in `~/models`. `0`: text only, without the warning that images will fail | server start |
 | `LOCAL_MMPROJ_DEVICE` | `cpu` | `gpu`: images are encoded on the graphics card. It needs ~1 GB of VRAM, so fewer expert layers fit on an 8 GB card and text gets slower; not measured | server start |
+| `LOCAL_PDF_PAGES` | `1`: a PDF read whole is refused, with a hint to use `pdftotext` or pages ([PDFs](#pdfs)) | `0`: the read goes through, and the PDF reaches the model empty | each session |
 | Image tokens | 1024 per image (`--image-min-tokens 1024 --image-max-tokens 1024`) | `LOCAL_LLAMA_ARGS="--image-min-tokens N --image-max-tokens N"`, which comes later and wins. Fewer: faster, but large text in small images was misread. More: finer print, but ~2,040 crashed b10988 ([above](#what-happens-to-an-image)) | server start |

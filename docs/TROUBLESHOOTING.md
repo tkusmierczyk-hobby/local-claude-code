@@ -65,13 +65,16 @@ downloaded yet ([IMAGES.md](IMAGES.md#getting-vision) has the command), or the
 server was started before it was; then `local-claude stop`, when no session is
 open.
 
-## The model describes a PDF it has not seen
+## "a PDF read whole reaches this local model empty"
 
-A PDF of up to 10 pages read whole reaches the model as its file name and size
-only: Claude Code sends it as a PDF document, which llama-server drops without
-an error. Ask for pages instead ("read pages 1–3 of report.pdf"), which arrive
-as images, or for its text with `pdftotext report.pdf -`
-([IMAGES.md](IMAGES.md#pdfs)).
+This message, after `PreToolUse:Read hook error`, is a check of the launcher's,
+not a fault. Claude Code sends a PDF read whole as a PDF document, which
+llama-server drops without an error, so the model would see only the file's
+name. The check refuses such a read and tells the model to read the PDF by
+pages, as images, or its text with `pdftotext`, which a test session did
+straight away. If it does not, ask it to ("read pages 1–3 of report.pdf"). With
+`LOCAL_PDF_PAGES=0` the read goes through, and the model may then describe a
+PDF it has not seen ([IMAGES.md](IMAGES.md#pdfs)).
 
 ## Replies are empty, or contain only reasoning
 

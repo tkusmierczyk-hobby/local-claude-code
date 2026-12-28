@@ -12,6 +12,7 @@
 ./test/mcp_chromium_test.py  # Google and Bing through the lynx server, Chromium stood in, offline
 ./test/mcp_parity_test.py    # both search servers behave the same where they share code
 ./test/guard_test.py         # the egress guard's decisions, offline
+./test/pdf_pages_test.py     # the check that refuses whole-PDF reads, offline
 ./test/safeguards_e2e_test.sh  # sandbox, deny rules and guard against the real model (needs a server)
 ./test/egress_probe.py       # what the model writes into a curl command; after a model switch (needs a server)
 ./test/pick_cpus_test.sh     # which CPUs threads are pinned to, offline

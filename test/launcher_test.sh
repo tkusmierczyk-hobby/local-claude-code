@@ -612,6 +612,10 @@ has "$(sess)" 'all(s["hooks"][e][0]["hooks"][0]["command"].endswith("egress_guar
 check "safeguards: the guard also runs after each call, to remember hosts you approved, in a record the model cannot edit" $?
 has "$(sess)" 'any(r.startswith("Edit(") and r.endswith("/state/guard-domains.conf)") for r in s["permissions"]["deny"])'
 check "safeguards: the model cannot edit the guard's rules file" $?
+PDF_HOOK='[e for e in s.get("hooks", {}).get("PreToolUse", []) if e["matcher"] == "Read" and e["hooks"][0]["command"].endswith("hooks/pdf_pages.py")]'
+has "$(sess)" "len($PDF_HOOK) == 1" && has "$(sess LOCAL_GUARD=0)" "len($PDF_HOOK) == 1" \
+  && has "$(sess LOCAL_PDF_PAGES=0)" "not $PDF_HOOK"
+check "PDFs: a whole-PDF read is checked before it runs, guard or not; LOCAL_PDF_PAGES=0 leaves the check out" $?
 mv "$ROOT/state/guard-domains.conf" "$ROOT/state/guard-domains.away"
 [ -z "$(sess)" ] && grep -q "egress guard has no rules: .*guard-domains.conf does not exist" "$ROOT/sess-err" \
   && [ -n "$(sess LOCAL_GUARD=0 LOCAL_SANDBOX=0)" ]
@@ -650,7 +654,7 @@ if ! command -v socat >/dev/null; then
   check "safeguards: a socat installed in \$PREFIX/socatenv is found, and only it goes on PATH" $?
 fi
 rm -rf "$ROOT/prefix/socatenv" "$ROOT/prefix/sandbox-bin"
-has "$(sess LOCAL_GUARD=0 LOCAL_DENY_SECRETS=0 LOCAL_SANDBOX=0)" '"hooks" not in s and "deny" not in s["permissions"]'
+has "$(sess LOCAL_GUARD=0 LOCAL_DENY_SECRETS=0 LOCAL_SANDBOX=0)" 'not [h for e in s.get("hooks", {}).values() for h in e if "egress_guard" in h["hooks"][0]["command"]] and "deny" not in s["permissions"]'
 check "safeguards: LOCAL_GUARD=0 and LOCAL_DENY_SECRETS=0 leave out the guard and the deny rules" $?
 
 sess SSH_AUTH_SOCK=/tmp/agent.sock HF_TOKEN=x MY_API_KEY=x KAGGLE_KEY=x TOKENIZERS_PARALLELISM=false >/dev/null
@@ -668,7 +672,7 @@ check "safeguards: the guard logs to the state folder, and not at all under LOCA
 # your --settings merge in, yours winning.
 mkdir -p "$ROOT/config"
 echo '{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]}]}, "sandbox": {"enabled": false}, "permissions": {"allow": ["Bash(ls)"]}}' > "$ROOT/config/settings.json"
-has "$(sess "$SBX")" 's["hooks"]["PreToolUse"][0]["hooks"][0]["command"].endswith("egress_guard.py") and len(s["hooks"]["PreToolUse"]) == 1 and "enabled" not in s["sandbox"] and s["sandbox"]["failIfUnavailable"] and s["permissions"]["deny"]'
+has "$(sess "$SBX")" 's["hooks"]["PreToolUse"][0]["hooks"][0]["command"].endswith("egress_guard.py") and not [h for h in s["hooks"]["PreToolUse"] if h["hooks"][0]["command"] == "mine"] and "enabled" not in s["sandbox"] and s["sandbox"]["failIfUnavailable"] and s["permissions"]["deny"]'
 check "safeguards: a settings.json with hooks, permissions and sandbox keeps the guard and the deny rules, and its sandbox.enabled decides" $?
 rm -f "$ROOT/config/settings.json"
 mkdir -p "$ROOT/cloned/.claude"
