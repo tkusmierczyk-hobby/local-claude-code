@@ -61,8 +61,17 @@ for diagnosis, not a fix. Background in [DESIGN-NOTES.md](DESIGN-NOTES.md).
 A pasted screenshot or a `Read` of an image file ends in an API error, while text
 works: the server runs without the model's vision part, a separate `mmproj` file.
 `local-claude status` says why on its `vision:` line. Usually it is not
-downloaded yet ([MODELS.md](MODELS.md#vision) has the command), or the server
-was started before it was; then `local-claude stop`, when no session is open.
+downloaded yet ([IMAGES.md](IMAGES.md#getting-vision) has the command), or the
+server was started before it was; then `local-claude stop`, when no session is
+open.
+
+## The model describes a PDF it has not seen
+
+A PDF of up to 10 pages read whole reaches the model as its file name and size
+only: Claude Code sends it as a PDF document, which llama-server drops without
+an error. Ask for pages instead ("read pages 1–3 of report.pdf"), which arrive
+as images, or for its text with `pdftotext report.pdf -`
+([IMAGES.md](IMAGES.md#pdfs)).
 
 ## Replies are empty, or contain only reasoning
 

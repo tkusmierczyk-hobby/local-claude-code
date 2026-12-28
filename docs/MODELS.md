@@ -16,18 +16,17 @@ RAM and are read from there, so RAM decides which model you can run:
 
 `./install.sh` works this out and prints the download command. The launcher
 then picks the best model in `~/models` by itself. An optional 0.9 GB vision
-projector lets the model read screenshots and images. The model reasons before
-it answers ("thinking"), which is slower but gives better answers.
+projector lets the model read screenshots, images and PDF pages
+([IMAGES.md](IMAGES.md)). The model reasons before it answers ("thinking"),
+which is slower but gives better answers.
 
 | Option | Default | Other choices | When |
 |---|---|---|---|
 | `LOCAL_MODEL_FILE` | the best model in `~/models` | a file name or path. A model other than the running one restarts the server | each session |
-| `LOCAL_MMPROJ` | the vision projector in `~/models`, if there is one | `0`: text only | server start |
 | `LOCAL_THINKING` | `1`: reasoning on | `0`: much faster turns, weaker answers | server start |
 
 The rest of this page covers the survey behind the choice, Qwen4 and its
-measurements, quantisation, downloading, vision, switching models, and every
-option.
+measurements, quantisation, downloading, switching models, and every option.
 
 ## The budget
 
@@ -182,49 +181,10 @@ way, so starting it and deciding later costs nothing.
 
 ## Vision
 
-Qwen4-35B-A3B and Qwen3.6-35B-A3B are multimodal, but the vision tower ships as
-a separate **mmproj** file — without it the model is text-only. Claude Code sends
-images when you paste a screenshot or `Read` an image file, so it is worth having.
-
-```bash
-local-claude pull unsloth/Qwen4-35B-A3B-GGUF mmproj-BF16.gguf \
-  db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e
-# Qwen3.6's:
-local-claude pull unsloth/Qwen3.6-35B-A3B-GGUF mmproj-F16.gguf \
-  8971ee4f331ff0a4c609374f32984b3d4e6dc086c0aa35f1d637fad1829e887f
-```
-
-0.90 GB. Once it is in `~/models`, the launcher finds it automatically — there is
-nothing to configure, but a server that is already running needs a restart
-(`local-claude stop` when no session is open). The startup line ends in
-`+vision(mmproj-BF16.gguf)` when it is loaded, and `local-claude status` has a
-`vision:` line. Without it, the server rejects every request that holds an
-image, so a start without one warns. With several mmproj files present, the
-launcher loads the one whose metadata names the model (`general.basename`, else
-`general.name`) and never one made for another model; `LOCAL_MMPROJ` overrides
-the choice.
-
-Three things worth knowing:
-
-- **The projector runs on the CPU by default here.** It wants ~1 GB of VRAM,
-  which is exactly what the expert layers are competing for, and an image is
-  encoded once per message rather than per token — so the GPU is the wrong place
-  for it on a card this size. `LOCAL_MMPROJ_DEVICE=gpu` overrides that if you
-  have headroom.
-- **Every image becomes 1024 tokens** of context, and takes ~20–25 s to encode
-  on the CPU here. With fewer, the model misread large text in a small image
-  (llama.cpp warns about this for Qwen's vision models); with more, a 1080p
-  screenshot (~2040 tokens) crashed llama.cpp b10988 with a CUDA illegal memory
-  access at `--ubatch-size 2048`, while 1536 still worked. To change it, pass
-  `--image-min-tokens` / `--image-max-tokens` in `LOCAL_LLAMA_ARGS`.
-- **F16 or BF16, not F32.** They are the same size; F32 doubles the file for
-  precision the vision tower does not need. For Qwen4 take BF16: Unsloth names
-  both models' F16 projector `mmproj-F16.gguf`, so Qwen4's would land on top of
-  Qwen3.6's, and the downloader, seeing a complete file of the same size, could
-  skip it.
-
-If you would rather stay text-only, do not download it, and set `LOCAL_MMPROJ=0`
-to drop the warning.
+Qwen4-35B-A3B and Qwen3.6-35B-A3B can read images, but their vision part, a
+0.9 GB projector file (`mmproj`), is a separate download. The command, what the
+model can and cannot see, PDFs, the cost of an image and the options are in
+[IMAGES.md](IMAGES.md).
 
 ## Switching models
 
@@ -270,9 +230,6 @@ full metadata block.
 | Option | Default | Other values | When |
 |---|---|---|---|
 | `LOCAL_MODEL_FILE` | the best model in `~/models` ([Switching models](#switching-models)) | a file name in `~/models`, or a path. A model other than the running one restarts the server, which interrupts other sessions using it | each session |
-| `LOCAL_MMPROJ` | the one `mmproj*.gguf` in `~/models` whose metadata names the model | a path or a file name in `~/models`. `0`: text only, without the warning that images will fail | server start |
-| `LOCAL_MMPROJ_DEVICE` | `cpu` | `gpu`: images are encoded on the graphics card, which costs ~1 GB of the VRAM the experts need | server start |
-| Image tokens | 1024 per image | `LOCAL_LLAMA_ARGS="--image-min-tokens N --image-max-tokens N"`. Fewer misread text; more crashed the server ([Vision](#vision)) | server start |
 | `LOCAL_THINKING` | `1`: the model reasons before it answers | `0`: passes `enable_thinking: false` to the chat template: much faster turns, weaker answers | server start |
 | `LOCAL_TEMPLATE` | a copy of the model's chat template, patched to accept Claude Code's requests, regenerated when the model or the patch changes | `0`: the model's own template, with which Qwen models reject Claude Code's requests. A path: that file, used as it is | server start |
 | `LOCAL_BACKEND` | `llamacpp` | `ollama`: the old backend, if you run ollama; `LOCAL_MODEL` then names its model (default `qwen3.5:35b`) | each session |

@@ -108,9 +108,22 @@ local-claude models                         # the models in ~/models, and downlo
 LOCAL_MODEL_FILE=other.gguf local-claude    # another model from ~/models (restarts the server)
 ```
 
-More in [docs/MODELS.md](docs/MODELS.md), on which model fits your machine and
-on vision, and in [docs/TUNING.md](docs/TUNING.md), on speed, memory and every
-server option.
+More in [docs/MODELS.md](docs/MODELS.md), on which model fits your machine,
+and in [docs/TUNING.md](docs/TUNING.md), on speed, memory and every server
+option.
+
+**Images and PDFs.** With the model's vision part downloaded, paste a
+screenshot into a session with Ctrl+V, or ask about a file: "what does
+plot.png show?", "read pages 1–3 of report.pdf".
+
+```bash
+local-claude pull unsloth/Qwen4-35B-A3B-GGUF mmproj-BF16.gguf \
+  db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e   # 0.9 GB
+local-claude status                         # "vision: on" once the server has loaded it
+```
+
+More in [docs/IMAGES.md](docs/IMAGES.md): what the model reads well and what it
+misreads, why a PDF must be read by pages, and what an image costs.
 
 **Working in a project.**
 
@@ -299,9 +312,27 @@ about 32, on a CUDA build of llama.cpp.
 | `LOCAL_CTX` | 131072 tokens on an 8 GB card | more costs VRAM; keep it above 100k | server |
 | `LOCAL_HOST` | `127.0.0.1`: this machine only | `0.0.0.0` with `LOCAL_API_KEY`, or an SSH tunnel | server |
 
-Models, vision and switching: [docs/MODELS.md](docs/MODELS.md). Tuning and every
+Models and switching: [docs/MODELS.md](docs/MODELS.md). Tuning and every
 server option: [docs/TUNING.md](docs/TUNING.md). Why the split works, with the
 arithmetic: [docs/MOE-OFFLOAD.md](docs/MOE-OFFLOAD.md).
+
+### Images and PDFs
+
+With its vision part, a separate 0.9 GB download, the model reads screenshots,
+photos, charts and PDF pages, the text in them included. Each image costs about
+1,000 tokens of context and 20 seconds of encoding on the processor. A PDF must
+be read by pages ("read pages 1–3 of report.pdf"), which turns them into
+images: read whole, a short PDF reaches the model empty. Fine print in a 4K
+screenshot is misread without warning, so show a window or a crop. The model
+does not draw images, hear audio or watch video.
+
+| Setting | Default | Other choices | When |
+|---|---|---|---|
+| `LOCAL_MMPROJ` | the projector in `~/models` made for the model | a file name or path. `0`: text only | server |
+| `LOCAL_MMPROJ_DEVICE` | `cpu` | `gpu`: faster encoding, in ~1 GB of the VRAM the expert layers use | server |
+
+What gets through and how well, PDFs, other formats, and every option:
+[docs/IMAGES.md](docs/IMAGES.md).
 
 ### Claude Code's setup
 
@@ -335,7 +366,8 @@ context budget, versions, and the project checks:
 | [docs/PRIVACY.md](docs/PRIVACY.md) | what a session keeps, what leaves the machine, keeping nothing |
 | [docs/WEB-SEARCH.md](docs/WEB-SEARCH.md) | search engines, the two search servers, known issues |
 | [docs/SECURITY.md](docs/SECURITY.md) | what the model's commands can reach, and the safeguards |
-| [docs/MODELS.md](docs/MODELS.md) | which model fits, quantisation, vision, switching |
+| [docs/MODELS.md](docs/MODELS.md) | which model fits, quantisation, switching |
+| [docs/IMAGES.md](docs/IMAGES.md) | images and PDFs: what the model can see, what it misreads, formats, cost |
 | [docs/TUNING.md](docs/TUNING.md) | speed and memory, and every server option |
 | [docs/CLAUDE-CODE.md](docs/CLAUDE-CODE.md) | how Claude Code is set up: settings, instructions, versions, project checks |
 | [docs/INSTALL.md](docs/INSTALL.md) | platforms, installer options, updating, uninstalling |

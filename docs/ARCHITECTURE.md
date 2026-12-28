@@ -115,7 +115,7 @@ conversation again. It uses **a patched chat template**: Claude Code sends a
 second system message after the first user message, which Qwen's own template
 rejects, so `bin/make-template.sh` writes a copy of the model's template that
 merges the system messages, once per model. And it loads **a vision projector**
-if one is in `~/models`, so images work.
+if one is in `~/models`, so images work ([IMAGES.md](IMAGES.md)).
 
 ### Claude Code
 
